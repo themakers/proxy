@@ -14,6 +14,7 @@ const key = readFileSync(new URL("fixtures/key.pem", import.meta.url), "utf8");
 export interface FakeWorker {
   url: string;
   calls(): Promise<{ tunnels: string[]; relays: string[] }>;
+  openTunnels(): Promise<number>;
   platformError(): Promise<void>;
   close(): void;
 }
@@ -34,6 +35,7 @@ export async function startFakeWorker(forbidden: string[] = []): Promise<FakeWor
   return {
     url,
     calls: async () => (await fetch(`${url}/calls`)).json() as Promise<{ tunnels: string[]; relays: string[] }>,
+    openTunnels: async () => (await fetch(`${url}/open-tunnels`)).json() as Promise<number>,
     platformError: async () => {
       await fetch(`${url}/platform-error`, { method: "POST" });
     },

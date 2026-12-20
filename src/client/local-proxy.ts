@@ -88,7 +88,14 @@ function serveConnect(carrier: Carrier, request: http.IncomingMessage, client: S
   const authority = normalizeAuthority(request.url ?? "");
   carrier.dial(authority).then(
     (tunnel) => {
-      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (client.destroyed) {
+        // the client left while the tunnel was opening
+        tunnel.destroy();
+        return;
+      } else {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      }
+
       if (head.length > 0) {
         tunnel.write(head);
       } else {
@@ -96,6 +103,9 @@ function serveConnect(carrier: Carrier, request: http.IncomingMessage, client: S
       }
       tunnel.pipe(client);
       client.pipe(tunnel);
+      // one lives as long as the other: closing the proxy closes the tunnels
+      tunnel.on("close", () => client.destroy());
+      client.on("close", () => tunnel.destroy());
       tunnel.on("error", () => client.destroy());
       client.on("error", () => tunnel.destroy());
     },
@@ -152,6 +162,8 @@ function serveByTunnel(tunnel: Duplex, target: URL, request: http.IncomingMessag
   tunnel.on("error", (error) => {
     fail(response, error);
   });
+  // the client gone (or the proxy closed) ends the tunnel
+  response.on("close", () => tunnel.destroy());
   request.pipe(upstream);
 }
 

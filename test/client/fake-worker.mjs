@@ -4,6 +4,7 @@
 //   FORBIDDEN — host:port list the tunnel refuses (as the platform refuses
 //               Cloudflare's addresses); prints its port on the first line.
 //   GET  /calls           — {tunnels: [...targets], relays: [...targets]}
+//   GET  /open-tunnels    — the number of tunnels open now
 //   POST /platform-error  — from now on answer as the platform does on its own
 //                           errors: no protocol headers, no WebSocket
 import http from "node:http";
@@ -18,6 +19,8 @@ let platformError = false;
 const server = http.createServer((request, response) => {
   if (request.url === "/calls") {
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(calls));
+  } else if (request.url === "/open-tunnels") {
+    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(sockets.clients.size));
   } else if (request.url === "/platform-error") {
     platformError = true;
     response.writeHead(204).end();

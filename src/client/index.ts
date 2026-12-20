@@ -38,6 +38,7 @@ export class ProxyClient {
   private readonly relayRoutes: Set<string>;
   private readonly local: LocalProxy;
   private readonly proxied: ProxiedFetch;
+  private closing: Promise<void> | undefined;
 
   private constructor(endpoints: Endpoints, relayRoutes: Set<string>, local: LocalProxy, proxied: ProxiedFetch) {
     this.endpoints = endpoints;
@@ -111,9 +112,13 @@ export class ProxyClient {
     }
   }
 
-  async close(): Promise<void> {
-    await this.proxied.close();
-    await this.local.close();
+  // Closes the local proxy and every tunnel; repeated calls share the first.
+  close(): Promise<void> {
+    this.closing ??= (async () => {
+      await this.proxied.close();
+      await this.local.close();
+    })();
+    return this.closing;
   }
 
   private byRelay(url: URL, init: RequestInit): Promise<Response> {

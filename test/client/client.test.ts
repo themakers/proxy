@@ -149,6 +149,23 @@ describe("ProxyClient", () => {
     await expect(proxy.connect("127.0.0.1", 1)).rejects.toMatchObject({ code: "tunnel_unavailable" });
   });
 
+  it("closes its tunnels on close", async () => {
+    const { worker, target, proxy } = await setup({ https: true });
+    const plain = await startHTTPTarget();
+    cleanups.push(() => plain.close());
+    // a kept-alive CONNECT tunnel of another library, and a tunnel of fetch
+    await (await fetchThrough(proxy.url, `${target.url}/kept`)).text();
+    await (await proxy.fetch(`${plain.url}/own`)).text();
+    expect(await worker.openTunnels()).toBeGreaterThan(0);
+
+    await proxy.close();
+
+    // the Worker's side closes as the close frames arrive: looked at until it holds
+    while ((await worker.openTunnels()) > 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  });
+
   it("needs the Worker's origin", async () => {
     await expect(ProxyClient.open({ url: "https://proxy.example.com/prefix" })).rejects.toThrow();
     await expect(ProxyClient.open({ url: "ftp://proxy.example.com" })).rejects.toThrow();
