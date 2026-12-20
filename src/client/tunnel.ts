@@ -1,4 +1,4 @@
-// /tunnel: a TCP connection through the Worker as a Node.js Duplex stream.
+// The tunnel: a TCP connection through the Worker as a Node.js Duplex stream.
 import { Duplex } from "node:stream";
 
 import { ProxyError, targetHeader, tokenHeader } from "./protocol.js";

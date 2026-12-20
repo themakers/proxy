@@ -1,20 +1,15 @@
-// The in-process HTTP proxy on 127.0.0.1 that runtimes' fetch and other
-// libraries go through: CONNECT and plain HTTP requests are carried by the
-// tunnel, plain HTTP to targets the tunnel refuses — by the relay.
+// The in-process HTTP proxy on 127.0.0.1 that runtimes' fetch, other libraries
+// and child processes (HTTPS_PROXY) go through: CONNECT and plain HTTP
+// requests alike are carried by the tunnel.
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
-import { Readable, type Duplex } from "node:stream";
+import type { Duplex } from "node:stream";
 
-import { errorHeader, ProxyError, upstreamHeader } from "./protocol.js";
-import type { RelayRequest } from "./relay.js";
+import { errorHeader, ProxyError } from "./protocol.js";
 
-export interface Carrier {
-  // Opens a tunnel to host:port; records a refused target as relay-only.
-  dial(authority: string): Promise<Duplex>;
-  relayOnly(authority: string): boolean;
-  relay(request: RelayRequest): Promise<Response>;
-}
+// Opens a tunnel to host:port.
+export type Dial = (authority: string) => Promise<Duplex>;
 
 export class LocalProxy {
   // http://user:password@127.0.0.1:port
@@ -29,7 +24,7 @@ export class LocalProxy {
     this.tunnels = tunnels;
   }
 
-  static async start(carrier: Carrier): Promise<LocalProxy> {
+  static async start(dial: Dial): Promise<LocalProxy> {
     const user = "proxy";
     const password = randomBytes(24).toString("base64url");
     const authorization = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
@@ -38,7 +33,7 @@ export class LocalProxy {
       if (request.headers["proxy-authorization"] !== authorization) {
         response.writeHead(407, { "Proxy-Authenticate": 'Basic realm="proxy"' }).end();
       } else {
-        serveRequest(carrier, request, response).catch((error: unknown) => {
+        serveRequest(dial, request, response).catch((error: unknown) => {
           fail(response, error);
         });
       }
@@ -51,7 +46,7 @@ export class LocalProxy {
       if (request.headers["proxy-authorization"] !== authorization) {
         client.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="proxy"\r\n\r\n');
       } else {
-        serveConnect(carrier, request, client, head);
+        serveConnect(dial, request, client, head);
       }
     });
 
@@ -84,9 +79,9 @@ export class LocalProxy {
   }
 }
 
-function serveConnect(carrier: Carrier, request: http.IncomingMessage, client: Socket, head: Buffer): void {
+function serveConnect(dial: Dial, request: http.IncomingMessage, client: Socket, head: Buffer): void {
   const authority = normalizeAuthority(request.url ?? "");
-  carrier.dial(authority).then(
+  dial(authority).then(
     (tunnel) => {
       if (client.destroyed) {
         // the client left while the tunnel was opening
@@ -116,31 +111,14 @@ function serveConnect(carrier: Carrier, request: http.IncomingMessage, client: S
   );
 }
 
-async function serveRequest(carrier: Carrier, request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+async function serveRequest(dial: Dial, request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
   const target = new URL(request.url ?? "");
-  const authority = `${target.hostname}:${target.port || "80"}`;
 
   if (target.protocol !== "http:") {
     response.writeHead(400, { [errorHeader]: "target_scheme_not_allowed" }).end();
-  } else if (carrier.relayOnly(authority)) {
-    await serveByRelay(carrier, target, request, response);
   } else {
-    let tunnel: Duplex | undefined;
-    try {
-      tunnel = await carrier.dial(authority);
-    } catch (error) {
-      if (carrier.relayOnly(authority)) {
-        tunnel = undefined;
-      } else {
-        throw error;
-      }
-    }
-
-    if (tunnel === undefined) {
-      await serveByRelay(carrier, target, request, response);
-    } else {
-      serveByTunnel(tunnel, target, request, response);
-    }
+    const tunnel = await dial(normalizeAuthority(`${target.hostname}:${target.port || "80"}`));
+    serveByTunnel(tunnel, target, request, response);
   }
 }
 
@@ -167,54 +145,12 @@ function serveByTunnel(tunnel: Duplex, target: URL, request: http.IncomingMessag
   request.pipe(upstream);
 }
 
-async function serveByRelay(
-  carrier: Carrier,
-  target: URL,
-  request: http.IncomingMessage,
-  response: http.ServerResponse,
-): Promise<void> {
-  const method = request.method ?? "GET";
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(forwardedHeaders(request.headers))) {
-    for (const item of Array.isArray(value) ? value : [value ?? ""]) {
-      headers.append(name, String(item));
-    }
-  }
-
-  const answer = await carrier.relay({
-    target,
-    method,
-    headers,
-    body: method === "GET" || method === "HEAD" ? null : (Readable.toWeb(request) as ReadableStream),
-    redirect: "manual",
-    signal: null,
-  });
-
-  // fetch has decoded the body: its encoding and length no longer apply
-  const answerHeaders: Record<string, string> = {};
-  answer.headers.forEach((value, name) => {
-    if (name === "content-encoding" || name === "content-length") {
-      // stale after decoding
-    } else if (name === errorHeader.toLowerCase() || name === upstreamHeader.toLowerCase()) {
-      // a protocol header in a response means this proxy's own failure
-    } else {
-      answerHeaders[name] = value;
-    }
-  });
-  response.writeHead(answer.status, answerHeaders);
-  if (answer.body === null) {
-    response.end();
-  } else {
-    Readable.fromWeb(answer.body as never).pipe(response);
-  }
-}
-
 // A target cannot pose as the proxy: X-Proxy-Error in this proxy's
 // response is this proxy's failure only.
 function withoutProxyHeaders(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
   const clean: http.OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(headers)) {
-    if (name === errorHeader.toLowerCase() || name === upstreamHeader.toLowerCase()) {
+    if (name === errorHeader.toLowerCase()) {
       // dropped
     } else {
       clean[name] = value;

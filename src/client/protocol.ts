@@ -2,23 +2,18 @@
 
 export const targetHeader = "X-Proxy-Target";
 export const tokenHeader = "X-Proxy-Token";
-export const redirectHeader = "X-Proxy-Redirect";
+// Set by the local proxy on its own failures.
 export const errorHeader = "X-Proxy-Error";
-export const upstreamHeader = "X-Proxy-Upstream";
 
-// A failure of the proxy itself, as opposed to a response of the target.
-// `code` is a code from PROTOCOL.md or `relay_unrecognized`: a response that
-// did not come from the proxy (an error of the Cloudflare platform).
+// A failure of the proxy itself, as opposed to one of the target. `code` is a
+// code from PROTOCOL.md, `tunnel_unavailable` (no WebSocket to the Worker) or
+// `protocol_error`.
 export class ProxyError extends Error {
   readonly code: string;
-  readonly status: number | undefined;
 
-  constructor(code: string, status?: number) {
-    super(status === undefined ? `proxy failed: ${code}` : `proxy failed: status ${status}, code ${code}`);
+  constructor(code: string) {
+    super(`proxy failed: ${code}`);
     this.name = "ProxyError";
     this.code = code;
-    this.status = status;
   }
 }
-
-export const targetForbidden = "target_forbidden";

@@ -22,16 +22,16 @@ afterEach(async () => {
   }
 });
 
-async function setup(options: { forbidden?: (target: Target) => boolean; token?: string; https?: boolean } = {}): Promise<{
+async function setup(options: { forbidden?: boolean; token?: string; https?: boolean; path?: string } = {}): Promise<{
   worker: FakeWorker;
   target: Target;
   proxy: ProxyClient;
 }> {
   const target = options.https === true ? await startHTTPSTarget() : await startHTTPTarget();
   cleanups.push(() => target.close());
-  const worker = await startFakeWorker(options.forbidden?.(target) === true ? [target.authority] : []);
+  const worker = await startFakeWorker(options.forbidden === true ? [target.authority] : []);
   cleanups.push(() => worker.close());
-  const proxy = await ProxyClient.open({ url: worker.url, token: options.token ?? token });
+  const proxy = await ProxyClient.open({ url: worker.url + (options.path ?? ""), token: options.token ?? token });
   cleanups.push(() => proxy.close());
   return { worker, target, proxy };
 }
@@ -55,7 +55,15 @@ describe("ProxyClient", () => {
     const response = await proxy.fetch(`${target.url}/items?q=1`, { method: "POST", body: "hello" });
 
     expect(await response.text()).toBe("POST /items?q=1 hello");
-    expect(await worker.calls()).toEqual({ tunnels: [target.authority], relays: [] });
+    expect(await worker.tunnels()).toEqual([`/ ${target.authority}`]);
+  });
+
+  it("keeps the path of the deployment's address", async () => {
+    const { worker, target, proxy } = await setup({ path: "/egress" });
+
+    await (await proxy.fetch(`${target.url}/x`)).text();
+
+    expect(await worker.tunnels()).toEqual([`/egress ${target.authority}`]);
   });
 
   it("gives other libraries an HTTPS tunnel with end-to-end TLS", async () => {
@@ -64,7 +72,16 @@ describe("ProxyClient", () => {
     const response = await fetchThrough(proxy.url, `${target.url}/secure`);
 
     expect(await response.text()).toBe("GET /secure ");
-    expect((await worker.calls()).tunnels).toEqual([target.authority]);
+    expect(await worker.tunnels()).toEqual([`/ ${target.authority}`]);
+  });
+
+  it("gives other libraries plain HTTP through the tunnel", async () => {
+    const { worker, target, proxy } = await setup();
+
+    const response = await fetchThrough(proxy.url, `${target.url}/plain`);
+
+    expect(await response.text()).toBe("GET /plain ");
+    expect(await worker.tunnels()).toEqual([`/ ${target.authority}`]);
   });
 
   it("serves its local proxy to its own credentials only", async () => {
@@ -77,44 +94,6 @@ describe("ProxyClient", () => {
     response.resume();
 
     expect(response.statusCode).toBe(407);
-  });
-
-  it("goes by the relay to HTTPS targets the tunnel refuses, and remembers it", async () => {
-    const { worker, target, proxy } = await setup({ https: true, forbidden: () => true });
-
-    const first = await proxy.fetch(`${target.url}/one`, { method: "PUT", body: "first" });
-    const second = await proxy.fetch(`${target.url}/two`, { method: "PUT", body: "second" });
-
-    expect(await first.text()).toBe("PUT /one first");
-    expect(await second.text()).toBe("PUT /two second");
-    expect(await worker.calls()).toEqual({
-      tunnels: [target.authority],
-      relays: [`${target.url}/one`, `${target.url}/two`],
-    });
-  });
-
-  it("goes by the relay to plain HTTP targets the tunnel refuses, also through proxy.url", async () => {
-    const { worker, target, proxy } = await setup({ forbidden: () => true });
-
-    const response = await fetchThrough(proxy.url, `${target.url}/plain`);
-
-    expect(await response.text()).toBe("GET /plain ");
-    expect(await worker.calls()).toEqual({ tunnels: [target.authority], relays: [`${target.url}/plain`] });
-  });
-
-  it("cannot repeat a stream body through the relay", async () => {
-    const { worker, target, proxy } = await setup({ https: true, forbidden: () => true });
-    const body = new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode("stream"));
-        controller.close();
-      },
-    });
-
-    const failure = proxy.fetch(target.url, { method: "POST", body, duplex: "half" } as RequestInit);
-
-    await expect(failure).rejects.toMatchObject({ code: "target_forbidden" });
-    expect((await worker.calls()).relays).toEqual([]);
   });
 
   it("carries TCP", async () => {
@@ -134,18 +113,23 @@ describe("ProxyClient", () => {
     const { target, proxy } = await setup({ token: "wrong" });
 
     await expect(proxy.connect("127.0.0.1", 1)).rejects.toMatchObject({ code: "client_not_allowed" });
-    await expect(proxy.fetch(target.url)).rejects.toMatchObject({ code: "client_not_allowed", status: 403 });
+    const failure = proxy.fetch(target.url);
+    await expect(failure).rejects.toBeInstanceOf(ProxyError);
+    await expect(failure).rejects.toMatchObject({ code: "client_not_allowed" });
   });
 
-  it("tells the platform's own errors from the target's responses", async () => {
-    const { worker, target, proxy } = await setup({ https: true, forbidden: () => true });
-    await (await proxy.fetch(target.url)).text();
+  it("reports a refused target as ProxyError, with no other way out", async () => {
+    const { worker, target, proxy } = await setup({ forbidden: true });
+
+    await expect(proxy.fetch(`${target.url}/x`)).rejects.toMatchObject({ code: "target_forbidden" });
+    expect(await worker.tunnels()).toEqual([`/ ${target.authority}`]);
+  });
+
+  it("tells the platform's own errors", async () => {
+    const { worker, proxy } = await setup();
 
     await worker.platformError();
 
-    const failure = proxy.fetch(target.url);
-    await expect(failure).rejects.toBeInstanceOf(ProxyError);
-    await expect(failure).rejects.toMatchObject({ code: "relay_unrecognized", status: 503 });
     await expect(proxy.connect("127.0.0.1", 1)).rejects.toMatchObject({ code: "tunnel_unavailable" });
   });
 
@@ -166,8 +150,8 @@ describe("ProxyClient", () => {
     }
   });
 
-  it("needs the Worker's origin", async () => {
-    await expect(ProxyClient.open({ url: "https://proxy.example.com/prefix" })).rejects.toThrow();
+  it("needs an http(s) address", async () => {
     await expect(ProxyClient.open({ url: "ftp://proxy.example.com" })).rejects.toThrow();
+    await expect(ProxyClient.open({ url: "proxy.example.com" })).rejects.toThrow();
   });
 });

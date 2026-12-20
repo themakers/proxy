@@ -1,6 +1,8 @@
 //go:build integration
 
-// Against the real Worker under `wrangler dev`: run by test/integration/run.mjs.
+// Against the real Worker under `wrangler dev`: run by test/integration/run.mjs,
+// once with tunnels through connect() and once through the egress container
+// (PROXY_TEST_EGRESS=container).
 package proxy_test
 
 import (
@@ -21,12 +23,24 @@ import (
 
 func integrationOptions(t *testing.T) proxy.Options {
 	t.Helper()
-	base := os.Getenv("PROXY_TEST_URL")
-	require.NotEmpty(t, base, "PROXY_TEST_URL: run through test/integration/run.mjs")
-	return proxy.Options{BaseURL: base, Token: os.Getenv("PROXY_TEST_TOKEN")}
+	address := os.Getenv("PROXY_TEST_URL")
+	require.NotEmpty(t, address, "PROXY_TEST_URL: run through test/integration/run.mjs")
+	return proxy.Options{URL: address, Token: os.Getenv("PROXY_TEST_TOKEN")}
+}
+
+func containerEgress() bool {
+	return os.Getenv("PROXY_TEST_EGRESS") == "container"
 }
 
 func TestIntegrationTunnelCarriesHTTPS(t *testing.T) {
+	if containerEgress() {
+		// a local container reaches no host of this machine: wrangler dev
+		// diverts its traffic (see TestIntegrationContainerCarriesTunnel)
+		t.Skip("connect() egress only")
+	} else {
+		// connect() reaches this machine's 127.0.0.1
+	}
+
 	target := httptest.NewTLSServer(http.HandlerFunc(echoHandler))
 	defer target.Close()
 	roots := x509.NewCertPool()
@@ -47,23 +61,26 @@ func TestIntegrationTunnelCarriesHTTPS(t *testing.T) {
 	require.Equal(t, "POST hello", string(body))
 }
 
-func TestIntegrationRelayAnswersForTheTarget(t *testing.T) {
-	target := httptest.NewServer(http.HandlerFunc(echoHandler))
-	defer target.Close()
-	opts := integrationOptions(t)
+// Worker → Durable Object → container → TCP: the tunnel's target is the
+// container's own health endpoint, the one address it reaches under wrangler dev.
+func TestIntegrationContainerCarriesTunnel(t *testing.T) {
+	if !containerEgress() {
+		t.Skip("container egress only")
+	} else {
+		// the Worker runs with CONTAINER_EGRESS=all
+	}
 
-	req, err := http.NewRequest(http.MethodPost, opts.BaseURL+"/proxy", strings.NewReader("relayed"))
+	client, err := proxy.New(integrationOptions(t))
 	require.NoError(t, err)
-	req.Header.Set(proxy.TargetHeader, target.URL)
-	req.Header.Set(proxy.TokenHeader, opts.Token)
-	response, err := http.DefaultClient.Do(req)
+	conn, err := client.DialContext(context.Background(), "tcp", "127.0.0.1:8080")
 	require.NoError(t, err)
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	require.NoError(t, err)
+	defer conn.Close()
 
-	require.Equal(t, "1", response.Header.Get(proxy.UpstreamHeader))
-	require.Equal(t, "POST relayed", string(body))
+	_, err = conn.Write([]byte("GET /health HTTP/1.1\r\nHost: egress\r\nConnection: close\r\n\r\n"))
+	require.NoError(t, err)
+	response, err := io.ReadAll(conn)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(string(response), "HTTP/1.1 200 OK"), string(response))
 }
 
 func TestIntegrationRefusesUnknownClient(t *testing.T) {
@@ -74,7 +91,7 @@ func TestIntegrationRefusesUnknownClient(t *testing.T) {
 
 	_, err = client.DialContext(context.Background(), "tcp", "127.0.0.1:1")
 
-	var relayErr proxy.RelayError
-	require.ErrorAs(t, err, &relayErr)
-	require.Equal(t, "client_not_allowed", relayErr.Code)
+	var proxyErr proxy.Error
+	require.ErrorAs(t, err, &proxyErr)
+	require.Equal(t, "client_not_allowed", proxyErr.Code)
 }

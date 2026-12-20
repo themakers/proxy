@@ -14,7 +14,17 @@ import {
 const env: Env = {
   ALLOWED_CLIENT_IPS: "203.0.113.10, 2001:DB8::10",
   CLIENT_TOKENS: "sveta:token-sveta,anton:token-anton",
+  CONTAINER_EGRESS: "none",
 };
+
+// The binding's presence is all the Worker checks; the container is Upstream.egress.
+const withContainer = (mode: string): Env => ({
+  ...env,
+  CONTAINER_EGRESS: mode,
+  EGRESS: {} as DurableObjectNamespace,
+});
+
+const noEgress: Upstream["egress"] = () => Promise.reject(new Error("egress is not expected"));
 
 const base = "https://proxy.example.workers.dev";
 
@@ -30,6 +40,7 @@ function fetchOnly(fetch: Upstream["fetch"]): Upstream {
     connect: () => {
       throw new Error("connect is not expected");
     },
+    egress: noEgress,
   };
 }
 
@@ -84,15 +95,20 @@ describe("access", () => {
     }
   });
 
-  it("knows only its endpoints", async () => {
-    const response = await call(fetchOnly(ok), request("/other"));
+  it("tells the mode by the request, not the path", async () => {
+    for (const path of ["/", "/other", "/tunnel"]) {
+      const response = await call(fetchOnly(ok), request(path, { headers: { [targetHeader]: "https://example.com" } }));
+      expect(response.headers.get(upstreamHeader), path).toBe("1");
+    }
 
-    expect(response.status).toBe(404);
-    expect(response.headers.get(errorHeader)).toBe("not_found");
+    for (const path of ["/", "/proxy"]) {
+      const peer = await openTunnel(fakeTarget().upstream, "example.com:443", env, path);
+      expect(await peer.next(), path).toBe("ok");
+    }
   });
 });
 
-describe("/proxy", () => {
+describe("relay", () => {
   it("passes the request on and marks the target's response", async () => {
     const fetch = vi.fn<Upstream["fetch"]>(async (input, init) => {
       const headers = new Headers(init.headers);
@@ -188,7 +204,7 @@ describe("/proxy", () => {
 });
 
 //
-// /tunnel
+// Tunnel
 //
 
 interface FakeTarget {
@@ -231,6 +247,7 @@ function fakeTarget(failure?: Error): FakeTarget {
         addresses.push(address);
         return socket;
       },
+      egress: noEgress,
     },
     addresses,
     received: toTarget.readable.getReader(),
@@ -246,12 +263,12 @@ interface Peer {
   closing: Promise<CloseEvent>;
 }
 
-async function openTunnel(upstream: Upstream, target: string | undefined, environment: Env = env): Promise<Peer> {
+async function openTunnel(upstream: Upstream, target: string | undefined, environment: Env = env, path = "/"): Promise<Peer> {
   const headers: Record<string, string> = { Upgrade: "websocket" };
   if (target !== undefined) {
     headers[targetHeader] = target;
   }
-  const response = await call(upstream, request("/tunnel", { headers }), environment);
+  const response = await call(upstream, request(path, { headers }), environment);
   expect(response.status).toBe(101);
 
   const socket = response.webSocket!;
@@ -279,14 +296,7 @@ async function openTunnel(upstream: Upstream, target: string | undefined, enviro
   };
 }
 
-describe("/tunnel", () => {
-  it("needs a WebSocket", async () => {
-    const response = await call(fakeTarget().upstream, request("/tunnel", { headers: { [targetHeader]: "example.com:443" } }));
-
-    expect(response.status).toBe(426);
-    expect(response.headers.get(errorHeader)).toBe("upgrade_required");
-  });
-
+describe("tunnel", () => {
   it("refuses inside the WebSocket", async () => {
     const cases: Array<[string | undefined, string]> = [
       [undefined, "target_missing"],
@@ -359,5 +369,94 @@ describe("/tunnel", () => {
 
     expect((await peer.closing).code).toBe(1003);
     await target.closed;
+  });
+});
+
+//
+// Container egress
+//
+
+// The container's side: answers every tunnel with "ok via container".
+function fakeContainer(): { egress: Upstream["egress"]; requests: Request[] } {
+  const requests: Request[] = [];
+  return {
+    requests,
+    egress: async (req) => {
+      requests.push(req);
+      const pair = new WebSocketPair();
+      pair[1].accept();
+      pair[1].send("ok");
+      pair[1].send("via container");
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    },
+  };
+}
+
+describe("container egress", () => {
+  const forbidden = () => fakeTarget(new Error("proxy request failed, cannot connect to the specified address"));
+
+  it("forbidden: hands the addresses connect() refuses to the container", async () => {
+    const container = fakeContainer();
+    const refused = { ...forbidden().upstream, egress: container.egress };
+    const peer = await openTunnel(refused, "104.16.0.1:443", withContainer("forbidden"));
+
+    expect(await peer.next()).toBe("ok");
+    expect(await peer.next()).toBe("via container");
+    expect(container.requests.map((req) => req.headers.get(targetHeader))).toEqual(["104.16.0.1:443"]);
+
+    const target = fakeTarget();
+    const direct = await openTunnel({ ...target.upstream, egress: container.egress }, "example.com:443", withContainer("forbidden"));
+    expect(await direct.next()).toBe("ok");
+    expect(target.addresses).toEqual([{ hostname: "example.com", port: 443 }]);
+    expect(container.requests).toHaveLength(1);
+  });
+
+  it("is the default mode", async () => {
+    const container = fakeContainer();
+    const { CONTAINER_EGRESS: _, ...defaults } = withContainer("forbidden");
+    const peer = await openTunnel({ ...forbidden().upstream, egress: container.egress }, "104.16.0.1:443", defaults);
+
+    expect(await peer.next()).toBe("ok");
+    expect(container.requests).toHaveLength(1);
+  });
+
+  it("all: every tunnel goes through the container", async () => {
+    const container = fakeContainer();
+    const target = fakeTarget();
+    const peer = await openTunnel({ ...target.upstream, egress: container.egress }, "example.com:443", withContainer("all"));
+
+    expect(await peer.next()).toBe("ok");
+    expect(await peer.next()).toBe("via container");
+    expect(target.addresses).toEqual([]);
+  });
+
+  it("none: a refused address stays refused", async () => {
+    const peer = await openTunnel(forbidden().upstream, "104.16.0.1:443", { ...env, CONTAINER_EGRESS: "none" });
+
+    expect(await peer.next()).toBe("target_forbidden");
+  });
+
+  it("refuses with egress_unavailable when the container fails", async () => {
+    const failing = { ...forbidden().upstream, egress: () => Promise.reject(new Error("container did not start")) };
+    const unexpected = { ...forbidden().upstream, egress: async () => new Response("no", { status: 500 }) };
+
+    for (const upstream of [failing, unexpected]) {
+      const peer = await openTunnel(upstream, "104.16.0.1:443", withContainer("forbidden"));
+      expect(await peer.next()).toBe("egress_unavailable");
+      expect((await peer.closing).code).toBe(1008);
+    }
+  });
+
+  it("reports a misconfigured egress", async () => {
+    const cases: Env[] = [
+      { ...env, CONTAINER_EGRESS: "sometimes" },
+      // forbidden is the default and needs the binding
+      { ALLOWED_CLIENT_IPS: env.ALLOWED_CLIENT_IPS },
+      { ...env, CONTAINER_EGRESS: "all" },
+    ];
+    for (const environment of cases) {
+      const peer = await openTunnel(fakeTarget().upstream, "example.com:443", environment);
+      expect(await peer.next(), JSON.stringify(environment)).toBe("config_invalid");
+    }
   });
 });

@@ -6,6 +6,7 @@
   "compatibility_date": "2026-12-16",
   "vars": {
     "ALLOWED_CLIENT_IPS": "192.0.2.1",
-    "CLIENT_TOKENS": "integration:integration-token"
+    "CLIENT_TOKENS": "integration:integration-token",
+    "CONTAINER_EGRESS": "none"
   }
 }

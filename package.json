@@ -1,7 +1,7 @@
 {
   "name": "@themakers/proxy",
-  "version": "0.1.1",
-  "description": "A universal proxy on Cloudflare Workers: TCP tunnel and HTTP relay, with Go and Node.js/Bun clients",
+  "version": "0.2.0",
+  "description": "A universal proxy on Cloudflare Workers: TCP tunnel to any address (Cloudflare's too, through an egress container) and HTTP relay, with Go and Node.js/Bun clients",
   "license": "MIT",
   "repository": "github:themakers/proxy",
   "type": "module",
@@ -14,7 +14,8 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "egress"
   ],
   "engines": {
     "node": ">=22"

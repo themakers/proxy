@@ -13,7 +13,8 @@ const key = readFileSync(new URL("fixtures/key.pem", import.meta.url), "utf8");
 
 export interface FakeWorker {
   url: string;
-  calls(): Promise<{ tunnels: string[]; relays: string[] }>;
+  // "<path> <target>" of every tunnel
+  tunnels(): Promise<string[]>;
   openTunnels(): Promise<number>;
   platformError(): Promise<void>;
   close(): void;
@@ -21,8 +22,7 @@ export interface FakeWorker {
 
 export async function startFakeWorker(forbidden: string[] = []): Promise<FakeWorker> {
   const child: ChildProcess = spawn("node", [new URL("fake-worker.mjs", import.meta.url).pathname], {
-    // the fake relays to the test targets' self-signed certificate
-    env: { ...process.env, FORBIDDEN: forbidden.join(","), NODE_TLS_REJECT_UNAUTHORIZED: "0", NODE_NO_WARNINGS: "1" },
+    env: { ...process.env, FORBIDDEN: forbidden.join(","), NODE_NO_WARNINGS: "1" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const lines = createInterface({ input: child.stdout! });
@@ -34,7 +34,7 @@ export async function startFakeWorker(forbidden: string[] = []): Promise<FakeWor
 
   return {
     url,
-    calls: async () => (await fetch(`${url}/calls`)).json() as Promise<{ tunnels: string[]; relays: string[] }>,
+    tunnels: async () => ((await (await fetch(`${url}/calls`)).json()) as { tunnels: string[] }).tunnels,
     openTunnels: async () => (await fetch(`${url}/open-tunnels`)).json() as Promise<number>,
     platformError: async () => {
       await fetch(`${url}/platform-error`, { method: "POST" });

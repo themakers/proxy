@@ -12,7 +12,7 @@ import (
 )
 
 // DialContext opens a TCP connection to address (host:port) through the
-// tunnel. A refusal of the proxy is a RelayError: a code of PROTOCOL.md,
+// tunnel. A refusal of the proxy is an Error: a code of PROTOCOL.md,
 // tunnel_unavailable (no WebSocket to the Worker) or protocol_error.
 func (client *Client) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if !strings.HasPrefix(network, "tcp") {
@@ -27,12 +27,12 @@ func (client *Client) DialContext(ctx context.Context, network, address string) 
 		// admitted by IP
 	}
 
-	conn, _, err := websocket.Dial(ctx, client.tunnelURL.String(), &websocket.DialOptions{
+	conn, _, err := websocket.Dial(ctx, client.endpoint.String(), &websocket.DialOptions{
 		HTTPClient: &http.Client{Transport: client.base},
 		HTTPHeader: header,
 	})
 	if errors.Is(err, websocket.ErrBadStatus) {
-		return nil, fmt.Errorf("proxy tunnel to %s: %w (%w)", address, RelayError{Code: CodeTunnelUnavailable}, err)
+		return nil, fmt.Errorf("proxy tunnel to %s: %w (%w)", address, Error{Code: CodeTunnelUnavailable}, err)
 	} else if err != nil {
 		return nil, fmt.Errorf("proxy tunnel to %s: %w", address, err)
 	}
@@ -42,10 +42,10 @@ func (client *Client) DialContext(ctx context.Context, network, address string) 
 		return nil, fmt.Errorf("proxy tunnel to %s: %w", address, err)
 	} else if kind != websocket.MessageText {
 		_ = conn.Close(websocket.StatusProtocolError, "binary message before ok")
-		return nil, fmt.Errorf("proxy tunnel to %s: %w", address, RelayError{Code: CodeProtocolError})
+		return nil, fmt.Errorf("proxy tunnel to %s: %w", address, Error{Code: CodeProtocolError})
 	} else if code := string(status); code != "ok" {
 		_ = conn.CloseNow()
-		return nil, fmt.Errorf("proxy tunnel to %s: %w", address, RelayError{Code: code})
+		return nil, fmt.Errorf("proxy tunnel to %s: %w", address, Error{Code: code})
 	} else {
 		// The connection outlives the dial: its own lifetime, not ctx's.
 		return websocket.NetConn(context.WithoutCancel(ctx), conn, websocket.MessageBinary), nil

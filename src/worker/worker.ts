@@ -1,17 +1,29 @@
-// proxy Worker: an HTTP relay (/proxy) and a TCP tunnel over WebSocket
-// (/tunnel). The protocol is described in PROTOCOL.md. The entry module is
-// index.ts: a Worker's entry may export handlers only.
+// proxy Worker: one address, two modes — a WebSocket upgrade is a TCP tunnel,
+// any other request is an HTTP relay. The protocol is described in
+// PROTOCOL.md. The entry module is index.ts: a Worker's entry may export
+// handlers and Durable Object classes only.
 
 export interface Env {
   ALLOWED_CLIENT_IPS?: string;
   CLIENT_TOKENS?: string;
+  // forbidden (default) | all | none: which tunnels leave through the container
+  CONTAINER_EGRESS?: string;
+  // locationHint of the container's Durable Object, e.g. weur
+  CONTAINER_LOCATION?: string;
+  EGRESS?: DurableObjectNamespace;
 }
 
 // The Worker's ways out, injectable for tests.
 export interface Upstream {
   fetch(input: URL, init: RequestInit): Promise<Response>;
   connect(address: SocketAddress, options: SocketOptions): Socket;
+  // Hands a tunnel request to the egress container; resolves with its answer.
+  egress(request: Request, env: Env): Promise<Response>;
 }
+
+// Which tunnels leave through the egress container rather than connect():
+// those the platform refuses to connect() (Cloudflare's addresses), all, none.
+export type EgressMode = "forbidden" | "all" | "none";
 
 export const targetHeader = "X-Proxy-Target";
 export const tokenHeader = "X-Proxy-Token";
@@ -22,9 +34,7 @@ export const upstreamHeader = "X-Proxy-Upstream";
 export type ErrorCode =
   | "client_not_allowed"
   | "config_invalid"
-  | "not_found"
   | "method_not_allowed"
-  | "upgrade_required"
   | "target_missing"
   | "target_invalid"
   | "target_scheme_not_allowed"
@@ -32,14 +42,13 @@ export type ErrorCode =
   | "recursive_target"
   | "target_forbidden"
   | "connect_failed"
+  | "egress_unavailable"
   | "upstream_unavailable";
 
 const errorStatus: Record<ErrorCode, number> = {
   client_not_allowed: 403,
   config_invalid: 500,
-  not_found: 404,
   method_not_allowed: 405,
-  upgrade_required: 426,
   target_missing: 400,
   target_invalid: 400,
   target_scheme_not_allowed: 400,
@@ -47,6 +56,7 @@ const errorStatus: Record<ErrorCode, number> = {
   recursive_target: 400,
   target_forbidden: 403,
   connect_failed: 502,
+  egress_unavailable: 502,
   upstream_unavailable: 502,
 };
 
@@ -101,6 +111,7 @@ type Client = { kind: "ip"; ip: string } | { kind: "token"; name: string };
 
 class ConfigError extends Error {}
 
+// The path plays no part: the request itself tells the mode.
 export function createWorker(upstream: Upstream): ExportedHandler<Env> {
   return {
     async fetch(request, env) {
@@ -108,17 +119,26 @@ export function createWorker(upstream: Upstream): ExportedHandler<Env> {
       const access = await admit(request, env);
 
       // the tunnel reports every outcome inside the WebSocket, refusals too
-      if (url.pathname === "/tunnel") {
-        return tunnel(upstream, request, url, access);
+      if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+        return tunnel(upstream, request, url, access, env);
       } else if (typeof access === "string") {
         return failure(access);
-      } else if (url.pathname === "/proxy") {
-        return relay(upstream, request, url, access);
       } else {
-        return failure("not_found");
+        return relay(upstream, request, url, access);
       }
     },
   };
+}
+
+export function egressMode(env: Env): EgressMode {
+  const mode = env.CONTAINER_EGRESS ?? "forbidden";
+  if (mode !== "forbidden" && mode !== "all" && mode !== "none") {
+    throw new ConfigError("CONTAINER_EGRESS: forbidden, all or none");
+  } else if (mode !== "none" && env.EGRESS === undefined) {
+    throw new ConfigError(`CONTAINER_EGRESS=${mode} needs the EGRESS Durable Object binding`);
+  } else {
+    return mode;
+  }
 }
 
 //
@@ -207,7 +227,7 @@ function clientLabel(client: Client): string {
 }
 
 //
-// /proxy
+// Relay: any request without a WebSocket upgrade
 //
 
 interface RelayRequest {
@@ -302,59 +322,109 @@ function cleanHeaders(source: Headers, extra: string[]): Headers {
 }
 
 //
-// /tunnel
+// Tunnel: a WebSocket upgrade
 //
 
-function tunnel(upstream: Upstream, request: Request, url: URL, access: Client | ErrorCode): Response {
-  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-    return failure("upgrade_required");
-  } else {
-    const pair = new WebSocketPair();
-    const [peer, socket] = [pair[0], pair[1]];
-    socket.accept();
-    serveTunnel(upstream, socket, request.headers.get(targetHeader), url, access).catch((error: unknown) => {
-      console.error(JSON.stringify({ event: "tunnel_error", message: String(error) }));
-      closeSocket(socket, 1011, "tunnel error");
-    });
-    return new Response(null, { status: 101, webSocket: peer });
-  }
+interface TunnelRequest {
+  request: Request;
+  env: Env;
+  client: Client;
+  target: SocketAddress;
+  // host:port, for logs
+  label: string;
 }
 
-async function serveTunnel(
+async function tunnel(
   upstream: Upstream,
-  socket: WebSocket,
-  targetValue: string | null,
+  request: Request,
   url: URL,
   access: Client | ErrorCode,
-): Promise<void> {
-  const target = parseTunnelTarget(targetValue, url);
-  let client: Client;
+  env: Env,
+): Promise<Response> {
+  const target = parseTunnelTarget(request.headers.get(targetHeader), url);
+
+  let mode: EgressMode;
   if (typeof access === "string") {
-    refuse(socket, access);
-    return;
+    return refusal(access);
   } else if (typeof target === "string") {
-    refuse(socket, target);
-    return;
+    return refusal(target);
   } else {
-    client = access;
+    try {
+      mode = egressMode(env);
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        console.error(JSON.stringify({ event: "config_invalid", message: error.message }));
+        return refusal("config_invalid");
+      } else {
+        throw error;
+      }
+    }
   }
 
   const host = target.hostname.includes(":") ? `[${target.hostname}]` : target.hostname;
-  const label = `${host}:${target.port}`;
+  const tunnelRequest: TunnelRequest = { request, env, client: access, target, label: `${host}:${target.port}` };
+  switch (mode) {
+    case "all":
+      return throughContainer(upstream, tunnelRequest);
+    case "forbidden":
+    case "none":
+      return throughConnect(upstream, tunnelRequest, mode);
+    default:
+      return assertNever(mode);
+  }
+}
+
+async function throughConnect(upstream: Upstream, tunnelRequest: TunnelRequest, mode: "forbidden" | "none"): Promise<Response> {
+  const { client, target, label } = tunnelRequest;
+
   let tcp: Socket;
   try {
     tcp = upstream.connect(target, { allowHalfOpen: false });
     await tcp.opened;
   } catch (error) {
     const code = connectFailure(error);
-    console.error(JSON.stringify({ event: code, client: clientLabel(client), target: label, message: String(error) }));
-    refuse(socket, code);
-    return;
+    if (code === "target_forbidden" && mode === "forbidden") {
+      return throughContainer(upstream, tunnelRequest);
+    } else {
+      console.error(JSON.stringify({ event: code, client: clientLabel(client), target: label, message: String(error) }));
+      return refusal(code);
+    }
   }
 
-  console.log(JSON.stringify({ event: "tunnel", client: clientLabel(client), target: label }));
-  socket.send("ok");
-  pipeTunnel(socket, tcp, label);
+  console.log(JSON.stringify({ event: "tunnel", via: "connect", client: clientLabel(client), target: label }));
+  return upgraded((socket) => {
+    socket.send("ok");
+    pipeTunnel(socket, tcp, label);
+  });
+}
+
+// The container speaks the same tunnel protocol: its answer is the client's.
+async function throughContainer(upstream: Upstream, { request, env, client, label }: TunnelRequest): Promise<Response> {
+  try {
+    const response = await upstream.egress(request, env);
+    if (response.status === 101 && response.webSocket !== null) {
+      console.log(JSON.stringify({ event: "tunnel", via: "container", client: clientLabel(client), target: label }));
+      return response;
+    } else {
+      await response.body?.cancel();
+      throw new Error(`the container answered ${response.status}`);
+    }
+  } catch (error) {
+    console.error(JSON.stringify({ event: "egress_unavailable", client: clientLabel(client), target: label, message: String(error) }));
+    return refusal("egress_unavailable");
+  }
+}
+
+function upgraded(serve: (socket: WebSocket) => void): Response {
+  const pair = new WebSocketPair();
+  const [peer, socket] = [pair[0], pair[1]];
+  socket.accept();
+  serve(socket);
+  return new Response(null, { status: 101, webSocket: peer });
+}
+
+function refusal(code: ErrorCode): Response {
+  return upgraded((socket) => refuse(socket, code));
 }
 
 function parseTunnelTarget(value: string | null, url: URL): SocketAddress | ErrorCode {

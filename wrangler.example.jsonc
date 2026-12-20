@@ -15,6 +15,25 @@
   "secrets": {
     "required": ["ALLOWED_CLIENT_IPS", "CLIENT_TOKENS"]
   },
+  // Which tunnels leave through the egress container, and from where
+  // (README.md, Egress). With "none", remove the three sections below.
+  "vars": {
+    "CONTAINER_EGRESS": "forbidden",
+    "CONTAINER_LOCATION": "weur"
+  },
+  "containers": [
+    {
+      "class_name": "Egress",
+      "scheduling_policy": "durable_object",
+      "images": { "base": { "dockerfile": "./egress/Dockerfile" } }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "EGRESS", "class_name": "Egress" }]
+  },
+  "exports": {
+    "Egress": { "type": "durable-object", "storage": "sqlite" }
+  },
   "observability": {
     "enabled": true,
     "logs": {

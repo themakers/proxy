@@ -56,10 +56,10 @@ describe("the Worker", () => {
     expect(Buffer.concat(chunks).toString()).toContain("GET /secure ");
   });
 
-  it("relays for the target", async () => {
+  it("relays a request without a WebSocket upgrade, on any path", async () => {
     const plain = await target(false);
 
-    const response = await fetch(`${url}/proxy`, {
+    const response = await fetch(`${url}/any/path`, {
       method: "PUT",
       body: "relayed",
       headers: { "X-Proxy-Target": `${plain.url}/put`, "X-Proxy-Token": token },

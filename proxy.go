@@ -1,93 +1,74 @@
-// Package proxy is the Go client of a proxy deployment: a Cloudflare
-// Worker that carries TCP connections (/tunnel) and HTTP requests (/proxy).
-// The protocol is described in PROTOCOL.md.
+// Package proxy is the Go client of a proxy deployment: a Cloudflare Worker
+// that carries TCP connections through a WebSocket tunnel. The protocol is
+// described in PROTOCOL.md.
 package proxy
 
 import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 )
 
 const (
-	TargetHeader   = "X-Proxy-Target"
-	TokenHeader    = "X-Proxy-Token"
-	RedirectHeader = "X-Proxy-Redirect"
-	ErrorHeader    = "X-Proxy-Error"
-	UpstreamHeader = "X-Proxy-Upstream"
+	TargetHeader = "X-Proxy-Target"
+	TokenHeader  = "X-Proxy-Token"
 )
 
-// Failure codes the client tells apart; the full list is in PROTOCOL.md.
+// Failure codes the client adds to those of PROTOCOL.md.
 const (
-	CodeTargetForbidden   = "target_forbidden"
-	CodeRelayUnrecognized = "relay_unrecognized"
+	// No WebSocket to the Worker: unreachable, or the platform's own error.
 	CodeTunnelUnavailable = "tunnel_unavailable"
-	CodeProtocolError     = "protocol_error"
+	// The Worker broke the protocol.
+	CodeProtocolError = "protocol_error"
 )
 
-// RelayError is a failure of the proxy itself, as opposed to a response of the
-// target. StatusCode is 0 for failures reported inside a tunnel.
-type RelayError struct {
-	StatusCode int
-	Code       string
+// Error is a failure of the proxy itself, as opposed to one of the target:
+// a code of PROTOCOL.md, CodeTunnelUnavailable or CodeProtocolError.
+type Error struct {
+	Code string
 }
 
-func (err RelayError) Error() string {
-	if err.StatusCode == 0 {
-		return fmt.Sprintf("proxy failed: %s", err.Code)
-	} else {
-		return fmt.Sprintf("proxy failed: status %d, code %s", err.StatusCode, err.Code)
-	}
+func (err Error) Error() string {
+	return fmt.Sprintf("proxy failed: %s", err.Code)
 }
 
 type Options struct {
-	// The deployment's base URL, e.g. https://proxy.example.workers.dev
-	BaseURL string
+	// The deployment's address, e.g. https://proxy.example.workers.dev
+	URL string
 	// Not needed when the deployment admits this machine by IP.
 	Token string
-	// Carries the requests to the Worker itself; http.DefaultTransport if nil.
+	// Carries the WebSocket handshakes to the Worker; http.DefaultTransport if nil.
 	Base http.RoundTripper
-	// TLS to the targets reached through the tunnel (custom roots, client
-	// certificates); the defaults if nil.
+	// TLS to the targets (custom roots, client certificates); the defaults if nil.
 	TLSClientConfig *tls.Config
 }
 
-// Client is an http.RoundTripper: requests go through the tunnel, end to end;
-// HTTP(S) targets the tunnel refuses (target_forbidden: those behind
-// Cloudflare) go through the relay. DialContext gives plain TCP connections.
+// Client is an http.RoundTripper whose connections go through the tunnel, TLS
+// end to end; DialContext gives plain TCP connections.
 type Client struct {
-	tunnelURL url.URL
-	relayURL  url.URL
+	endpoint  url.URL
 	token     string
 	base      http.RoundTripper
-	tunneled  *http.Transport
-
-	// host:port the tunnel refused; they go by the relay
-	relayRoutes sync.Map
+	transport *http.Transport
 }
 
 func New(opts Options) (*Client, error) {
-	base, err := url.Parse(opts.BaseURL)
+	endpoint, err := url.Parse(opts.URL)
 	if err != nil {
-		return nil, fmt.Errorf("proxy base URL: %w", err)
-	} else if base.Scheme != "http" && base.Scheme != "https" {
-		return nil, errors.New("proxy base URL must use http or https")
-	} else if base.Host == "" {
-		return nil, errors.New("proxy base URL must be absolute")
-	} else if base.Path != "" && base.Path != "/" {
-		return nil, errors.New("proxy base URL must be the Worker's origin, without a path")
+		return nil, fmt.Errorf("proxy URL: %w", err)
+	} else if endpoint.Scheme != "http" && endpoint.Scheme != "https" {
+		return nil, errors.New("proxy URL must use http or https")
+	} else if endpoint.Host == "" {
+		return nil, errors.New("proxy URL must be absolute")
 	}
 
 	client := &Client{
-		tunnelURL: *base.ResolveReference(&url.URL{Path: "/tunnel"}),
-		relayURL:  *base.ResolveReference(&url.URL{Path: "/proxy"}),
-		token:     opts.Token,
-		base:      opts.Base,
+		endpoint: *endpoint,
+		token:    opts.Token,
+		base:     opts.Base,
 	}
 	if client.base == nil {
 		client.base = http.DefaultTransport
@@ -95,7 +76,7 @@ func New(opts Options) (*Client, error) {
 		// the caller's transport
 	}
 
-	client.tunneled = &http.Transport{
+	client.transport = &http.Transport{
 		DialContext:       client.DialContext,
 		TLSClientConfig:   opts.TLSClientConfig,
 		ForceAttemptHTTP2: true,
@@ -111,7 +92,7 @@ func New(opts Options) (*Client, error) {
 
 // CloseIdleConnections closes the idle tunnels of the connection pool.
 func (client *Client) CloseIdleConnections() {
-	client.tunneled.CloseIdleConnections()
+	client.transport.CloseIdleConnections()
 }
 
 func (client *Client) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -121,53 +102,9 @@ func (client *Client) RoundTrip(req *http.Request) (*http.Response, error) {
 	} else if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 		closeBody(req)
 		return nil, errors.New("proxy target must use http or https")
-	} else if req.Host != "" && req.Host != req.URL.Host {
-		closeBody(req)
-		return nil, errors.New("proxy does not support overriding the target Host")
-	}
-
-	authority := authorityOf(req.URL)
-	if _, relayOnly := client.relayRoutes.Load(authority); relayOnly {
-		return client.relay(req)
-	} else if response, err := client.tunneled.RoundTrip(req); err == nil {
-		return response, nil
-	} else if relayErr := (RelayError{}); !errors.As(err, &relayErr) || relayErr.Code != CodeTargetForbidden {
-		return nil, err
 	} else {
-		client.relayRoutes.Store(authority, struct{}{})
-		if retry, err := rewound(req); err != nil {
-			return nil, err
-		} else {
-			return client.relay(retry)
-		}
+		return client.transport.RoundTrip(req)
 	}
-}
-
-// The request again with a fresh body: the tunnel attempt has consumed it.
-func rewound(req *http.Request) (*http.Request, error) {
-	if req.Body == nil || req.Body == http.NoBody {
-		return req, nil
-	} else if req.GetBody == nil {
-		return nil, fmt.Errorf("proxy: %s is reachable by the relay only and the request body cannot be repeated (no GetBody)", req.URL.Host)
-	} else if body, err := req.GetBody(); err != nil {
-		return nil, fmt.Errorf("proxy: repeat request body: %w", err)
-	} else {
-		retry := req.Clone(req.Context())
-		retry.Body = body
-		return retry, nil
-	}
-}
-
-func authorityOf(target *url.URL) string {
-	port := target.Port()
-	if port != "" {
-		// explicit
-	} else if target.Scheme == "https" {
-		port = "443"
-	} else {
-		port = "80"
-	}
-	return net.JoinHostPort(target.Hostname(), port)
 }
 
 func closeBody(req *http.Request) {

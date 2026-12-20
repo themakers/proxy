@@ -39,11 +39,19 @@ jobs:
           go vet ./...
           go test -race ./...
 
+      - name: Egress container
+        working-directory: egress
+        run: |
+          go vet ./...
+          go test -race ./...
+          docker build -q -t proxy-egress .
+
       - name: Worker and Node.js client
         run: npm test
 
       - name: Bun client
         run: npm run test:bun
 
+      # the egress container too: wrangler dev runs it in Docker
       - name: Integration (wrangler dev)
         run: npm run test:integration
