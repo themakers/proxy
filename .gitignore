@@ -1,4 +1,5 @@
 node_modules/
 dist/
 .wrangler/
-wrangler.jsonc
+# your deployment's copy of wrangler.example.jsonc
+/wrangler.jsonc

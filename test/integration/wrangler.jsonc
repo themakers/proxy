@@ -1,0 +1,11 @@
+// The Worker under `wrangler dev` for the integration tests (run.mjs). The
+// local address is not in the list: clients are admitted by token only.
+{
+  "name": "roundproxy-integration",
+  "main": "../../src/worker/index.ts",
+  "compatibility_date": "2026-12-16",
+  "vars": {
+    "ALLOWED_CLIENT_IPS": "192.0.2.1",
+    "CLIENT_TOKENS": "integration:integration-token"
+  }
+}
