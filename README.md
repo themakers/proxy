@@ -38,7 +38,7 @@ With neither set, nobody is admitted. To add or revoke a token, deploy again
 with the new list.
 
 Or deploy from your own repository: depend on
-`"@themakers/proxy": "git+https://github.com/themakers/proxy.git#v0.1.0"` and point
+`"@themakers/proxy": "git+https://github.com/themakers/proxy.git#v0.1.1"` and point
 `main` at a file with `export { default } from "@themakers/proxy/worker";`.
 
 ## Go
@@ -62,7 +62,7 @@ the proxy), `tunnel_unavailable` (no WebSocket to the Worker),
 ## Node.js and Bun
 
 ```json
-"dependencies": { "@themakers/proxy": "git+https://github.com/themakers/proxy.git#v0.1.0" },
+"dependencies": { "@themakers/proxy": "git+https://github.com/themakers/proxy.git#v0.1.1" },
 "trustedDependencies": ["@themakers/proxy"]
 ```
 
