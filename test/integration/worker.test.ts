@@ -4,11 +4,11 @@ import tls from "node:tls";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Roundproxy } from "../../src/client/index.ts";
+import { ProxyClient } from "../../src/client/index.ts";
 import { cert, startHTTPSTarget, startHTTPTarget, type Target } from "../client/harness.ts";
 
-const url = process.env.ROUNDPROXY_TEST_URL ?? "";
-const token = process.env.ROUNDPROXY_TEST_TOKEN ?? "";
+const url = process.env.PROXY_TEST_URL ?? "";
+const token = process.env.PROXY_TEST_TOKEN ?? "";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -23,9 +23,9 @@ async function target(https: boolean): Promise<Target> {
   return started;
 }
 
-async function open(withToken: string): Promise<Roundproxy> {
-  expect(url, "ROUNDPROXY_TEST_URL: run through test/integration/run.mjs").not.toBe("");
-  const proxy = await Roundproxy.open({ url, token: withToken });
+async function open(withToken: string): Promise<ProxyClient> {
+  expect(url, "PROXY_TEST_URL: run through test/integration/run.mjs").not.toBe("");
+  const proxy = await ProxyClient.open({ url, token: withToken });
   cleanups.push(() => proxy.close());
   return proxy;
 }
@@ -62,10 +62,10 @@ describe("the Worker", () => {
     const response = await fetch(`${url}/proxy`, {
       method: "PUT",
       body: "relayed",
-      headers: { "X-Roundproxy-Target": `${plain.url}/put`, "X-Roundproxy-Token": token },
+      headers: { "X-Proxy-Target": `${plain.url}/put`, "X-Proxy-Token": token },
     });
 
-    expect(response.headers.get("X-Roundproxy-Upstream")).toBe("1");
+    expect(response.headers.get("X-Proxy-Upstream")).toBe("1");
     expect(await response.text()).toBe("PUT /put relayed");
   });
 

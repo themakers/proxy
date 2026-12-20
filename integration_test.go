@@ -1,7 +1,7 @@
 //go:build integration
 
 // Against the real Worker under `wrangler dev`: run by test/integration/run.mjs.
-package roundproxy_test
+package proxy_test
 
 import (
 	"context"
@@ -16,14 +16,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/themakers/roundproxy"
+	"github.com/themakers/proxy"
 )
 
-func integrationOptions(t *testing.T) roundproxy.Options {
+func integrationOptions(t *testing.T) proxy.Options {
 	t.Helper()
-	base := os.Getenv("ROUNDPROXY_TEST_URL")
-	require.NotEmpty(t, base, "ROUNDPROXY_TEST_URL: run through test/integration/run.mjs")
-	return roundproxy.Options{BaseURL: base, Token: os.Getenv("ROUNDPROXY_TEST_TOKEN")}
+	base := os.Getenv("PROXY_TEST_URL")
+	require.NotEmpty(t, base, "PROXY_TEST_URL: run through test/integration/run.mjs")
+	return proxy.Options{BaseURL: base, Token: os.Getenv("PROXY_TEST_TOKEN")}
 }
 
 func TestIntegrationTunnelCarriesHTTPS(t *testing.T) {
@@ -34,7 +34,7 @@ func TestIntegrationTunnelCarriesHTTPS(t *testing.T) {
 
 	opts := integrationOptions(t)
 	opts.TLSClientConfig = &tls.Config{RootCAs: roots}
-	client, err := roundproxy.New(opts)
+	client, err := proxy.New(opts)
 	require.NoError(t, err)
 	defer client.CloseIdleConnections()
 
@@ -54,27 +54,27 @@ func TestIntegrationRelayAnswersForTheTarget(t *testing.T) {
 
 	req, err := http.NewRequest(http.MethodPost, opts.BaseURL+"/proxy", strings.NewReader("relayed"))
 	require.NoError(t, err)
-	req.Header.Set(roundproxy.TargetHeader, target.URL)
-	req.Header.Set(roundproxy.TokenHeader, opts.Token)
+	req.Header.Set(proxy.TargetHeader, target.URL)
+	req.Header.Set(proxy.TokenHeader, opts.Token)
 	response, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 
-	require.Equal(t, "1", response.Header.Get(roundproxy.UpstreamHeader))
+	require.Equal(t, "1", response.Header.Get(proxy.UpstreamHeader))
 	require.Equal(t, "POST relayed", string(body))
 }
 
 func TestIntegrationRefusesUnknownClient(t *testing.T) {
 	opts := integrationOptions(t)
 	opts.Token = "unknown"
-	client, err := roundproxy.New(opts)
+	client, err := proxy.New(opts)
 	require.NoError(t, err)
 
 	_, err = client.DialContext(context.Background(), "tcp", "127.0.0.1:1")
 
-	var relayErr roundproxy.RelayError
+	var relayErr proxy.RelayError
 	require.ErrorAs(t, err, &relayErr)
 	require.Equal(t, "client_not_allowed", relayErr.Code)
 }

@@ -1,6 +1,6 @@
 // The Worker as the worker tests load it.
 {
-  "name": "roundproxy-test",
+  "name": "proxy-test",
   "main": "../../src/worker/index.ts",
   "compatibility_date": "2026-12-16"
 }

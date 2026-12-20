@@ -1,9 +1,9 @@
-# roundproxy
+# proxy
 
 A universal proxy on Cloudflare Workers, with clients for Go and for
 Node.js/Bun.
 
-A Worker has two ways out to the internet, and roundproxy uses both:
+A Worker has two ways out to the internet, and the proxy uses both:
 
 * **tunnel** (`connect()`): any TCP connection, TLS end to end — the client
   talks TLS to the target itself; HTTP/2, gRPC, WebSocket, any port, IP
@@ -19,7 +19,7 @@ tunnel refuses it. The wire protocol is in [PROTOCOL.md](PROTOCOL.md).
 Needs a Cloudflare account; the tunnel needs Workers Paid (see Limits).
 
 ```sh
-git clone https://github.com/themakers/roundproxy && cd roundproxy
+git clone https://github.com/themakers/proxy && cd proxy
 npm install
 cp wrangler.example.jsonc wrangler.jsonc   # set account_id, name
 printf '{"ALLOWED_CLIENT_IPS":"203.0.113.10","CLIENT_TOKENS":"alice:%s"}' \
@@ -38,14 +38,14 @@ With neither set, nobody is admitted. To add or revoke a token, deploy again
 with the new list.
 
 Or deploy from your own repository: depend on
-`"@themakers/roundproxy": "github:themakers/roundproxy#v0.1.0"` and point
-`main` at a file with `export { default } from "@themakers/roundproxy/worker";`.
+`"@themakers/proxy": "git+https://github.com/themakers/proxy.git#v0.1.0"` and point
+`main` at a file with `export { default } from "@themakers/proxy/worker";`.
 
 ## Go
 
 ```go
-client, err := roundproxy.New(roundproxy.Options{
-	BaseURL: "https://roundproxy.example.workers.dev",
+client, err := proxy.New(proxy.Options{
+	BaseURL: "https://proxy.example.workers.dev",
 	Token:   token, // not needed when admitted by IP
 })
 httpClient := &http.Client{Transport: client}   // HTTP(S), tunnel or relay
@@ -53,37 +53,37 @@ conn, err := client.DialContext(ctx, "tcp", "db.example.com:5432") // TCP
 ```
 
 `Options.TLSClientConfig` sets TLS to targets reached through the tunnel
-(custom roots, client certificates). A failure of roundproxy itself is a
-`roundproxy.RelayError` with a code from PROTOCOL.md or one of
+(custom roots, client certificates). A failure of the proxy itself is a
+`proxy.RelayError` with a code from PROTOCOL.md or one of
 `relay_unrecognized` (a response of the Cloudflare platform, not of
-roundproxy), `tunnel_unavailable` (no WebSocket to the Worker),
+the proxy), `tunnel_unavailable` (no WebSocket to the Worker),
 `protocol_error`.
 
 ## Node.js and Bun
 
 ```json
-"dependencies": { "@themakers/roundproxy": "github:themakers/roundproxy#v0.1.0" },
-"trustedDependencies": ["@themakers/roundproxy"]
+"dependencies": { "@themakers/proxy": "git+https://github.com/themakers/proxy.git#v0.1.0" },
+"trustedDependencies": ["@themakers/proxy"]
 ```
 
 The package is built on install (`prepare`); Bun runs it only for packages in
 `trustedDependencies`.
 
 ```ts
-import { Roundproxy } from "@themakers/roundproxy";
+import { ProxyClient } from "@themakers/proxy";
 
-const proxy = await Roundproxy.open({ url: "https://roundproxy.example.workers.dev", token });
+const proxy = await ProxyClient.open({ url: "https://proxy.example.workers.dev", token });
 const response = await proxy.fetch("https://api.example.com/items");  // tunnel or relay
 const socket = await proxy.connect("db.example.com", 5432);           // TCP, a Duplex
 proxy.url;  // a local HTTP proxy for other libraries and HTTPS_PROXY of child processes
 await proxy.close();
 ```
 
-`Roundproxy.open` starts a proxy on `127.0.0.1` with random credentials:
+`ProxyClient.open` starts a proxy on `127.0.0.1` with random credentials:
 `fetch` of Bun and undici (on Node.js) go through it. Through `proxy.url`
 targets behind Cloudflare are reachable over plain HTTP only — HTTPS through a
-proxy is end-to-end TLS, which the relay cannot carry. Failures of roundproxy
-are `RoundproxyError` with the codes listed for Go.
+proxy is end-to-end TLS, which the relay cannot carry. Failures of the proxy
+are `ProxyError` with the codes listed for Go.
 
 ## Limits
 

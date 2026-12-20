@@ -1,4 +1,4 @@
-package roundproxy_test
+package proxy_test
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 
-	"github.com/themakers/roundproxy"
+	"github.com/themakers/proxy"
 )
 
 const token = "secret-token"
@@ -28,7 +28,7 @@ const token = "secret-token"
 type fakeWorker struct {
 	server    *httptest.Server
 	forbidden map[string]bool
-	// a response without roundproxy headers, as from the platform itself
+	// a response without protocol headers, as from the platform itself
 	platformError atomic.Bool
 
 	mu      sync.Mutex
@@ -61,7 +61,7 @@ func (worker *fakeWorker) tunnel(resp http.ResponseWriter, req *http.Request) {
 		return
 	}
 	ctx := req.Context()
-	target := req.Header.Get(roundproxy.TargetHeader)
+	target := req.Header.Get(proxy.TargetHeader)
 	worker.mu.Lock()
 	worker.tunnels = append(worker.tunnels, target)
 	worker.mu.Unlock()
@@ -70,10 +70,10 @@ func (worker *fakeWorker) tunnel(resp http.ResponseWriter, req *http.Request) {
 		_ = conn.Write(ctx, websocket.MessageText, []byte(code))
 		_ = conn.Close(websocket.StatusPolicyViolation, code)
 	}
-	if req.Header.Get(roundproxy.TokenHeader) != token {
+	if req.Header.Get(proxy.TokenHeader) != token {
 		refuse("client_not_allowed")
 	} else if worker.forbidden[target] {
-		refuse(roundproxy.CodeTargetForbidden)
+		refuse(proxy.CodeTargetForbidden)
 	} else if tcp, err := net.Dial("tcp", target); err != nil {
 		refuse("connect_failed")
 	} else {
@@ -95,26 +95,26 @@ func (worker *fakeWorker) relay(resp http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	target := req.Header.Get(roundproxy.TargetHeader)
+	target := req.Header.Get(proxy.TargetHeader)
 	worker.mu.Lock()
 	worker.relays = append(worker.relays, target)
 	worker.mu.Unlock()
 
-	if req.Header.Get(roundproxy.TokenHeader) != token {
-		resp.Header().Set(roundproxy.ErrorHeader, "client_not_allowed")
+	if req.Header.Get(proxy.TokenHeader) != token {
+		resp.Header().Set(proxy.ErrorHeader, "client_not_allowed")
 		resp.WriteHeader(http.StatusForbidden)
 		return
 	}
 	out, err := http.NewRequestWithContext(req.Context(), req.Method, target, req.Body)
 	if err != nil {
-		resp.Header().Set(roundproxy.ErrorHeader, "target_invalid")
+		resp.Header().Set(proxy.ErrorHeader, "target_invalid")
 		resp.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	out.Header = req.Header.Clone()
 	upstream, err := http.DefaultTransport.RoundTrip(out)
 	if err != nil {
-		resp.Header().Set(roundproxy.ErrorHeader, "upstream_unavailable")
+		resp.Header().Set(proxy.ErrorHeader, "upstream_unavailable")
 		resp.WriteHeader(http.StatusBadGateway)
 		return
 	}
@@ -122,7 +122,7 @@ func (worker *fakeWorker) relay(resp http.ResponseWriter, req *http.Request) {
 	for name, values := range upstream.Header {
 		resp.Header()[name] = values
 	}
-	resp.Header().Set(roundproxy.UpstreamHeader, "1")
+	resp.Header().Set(proxy.UpstreamHeader, "1")
 	resp.WriteHeader(upstream.StatusCode)
 	_, _ = io.Copy(resp, upstream.Body)
 }
@@ -133,13 +133,13 @@ func (worker *fakeWorker) calls() (tunnels, relays []string) {
 	return append([]string(nil), worker.tunnels...), append([]string(nil), worker.relays...)
 }
 
-func newClient(t *testing.T, worker *fakeWorker, opts roundproxy.Options) *roundproxy.Client {
+func newClient(t *testing.T, worker *fakeWorker, opts proxy.Options) *proxy.Client {
 	t.Helper()
 	opts.BaseURL = worker.server.URL
 	if opts.Token == "" {
 		opts.Token = token
 	}
-	client, err := roundproxy.New(opts)
+	client, err := proxy.New(opts)
 	require.NoError(t, err)
 	t.Cleanup(client.CloseIdleConnections)
 	return client
@@ -160,7 +160,7 @@ func TestTunnelCarriesHTTPSEndToEnd(t *testing.T) {
 	roots.AddCert(target.Certificate())
 
 	worker := newFakeWorker(t)
-	client := newClient(t, worker, roundproxy.Options{TLSClientConfig: &tls.Config{RootCAs: roots}})
+	client := newClient(t, worker, proxy.Options{TLSClientConfig: &tls.Config{RootCAs: roots}})
 	response, err := (&http.Client{Transport: client}).Post(target.URL, "text/plain", strings.NewReader("hello"))
 	require.NoError(t, err)
 	defer response.Body.Close()
@@ -179,7 +179,7 @@ func TestTunnelVerifiesTargetCertificate(t *testing.T) {
 	target := httptest.NewTLSServer(http.HandlerFunc(echoHandler))
 	defer target.Close()
 
-	client := newClient(t, newFakeWorker(t), roundproxy.Options{})
+	client := newClient(t, newFakeWorker(t), proxy.Options{})
 	_, err := (&http.Client{Transport: client}).Get(target.URL)
 
 	var unknownAuthority x509.UnknownAuthorityError
@@ -199,7 +199,7 @@ func TestDialContextCarriesTCP(t *testing.T) {
 		}
 	}()
 
-	client := newClient(t, newFakeWorker(t), roundproxy.Options{})
+	client := newClient(t, newFakeWorker(t), proxy.Options{})
 	conn, err := client.DialContext(context.Background(), "tcp", listener.Addr().String())
 	require.NoError(t, err)
 	defer conn.Close()
@@ -216,10 +216,10 @@ func TestRefusalsAreRelayErrors(t *testing.T) {
 	t.Parallel()
 
 	worker := newFakeWorker(t)
-	client := newClient(t, worker, roundproxy.Options{Token: "wrong"})
+	client := newClient(t, worker, proxy.Options{Token: "wrong"})
 
 	_, err := client.DialContext(context.Background(), "tcp", "127.0.0.1:1")
-	var relayErr roundproxy.RelayError
+	var relayErr proxy.RelayError
 	require.ErrorAs(t, err, &relayErr)
 	require.Equal(t, "client_not_allowed", relayErr.Code)
 
@@ -229,7 +229,7 @@ func TestRefusalsAreRelayErrors(t *testing.T) {
 	worker.platformError.Store(true)
 	_, err = client.DialContext(context.Background(), "tcp", "127.0.0.1:1")
 	require.ErrorAs(t, err, &relayErr)
-	require.Equal(t, roundproxy.CodeTunnelUnavailable, relayErr.Code)
+	require.Equal(t, proxy.CodeTunnelUnavailable, relayErr.Code)
 }
 
 func TestForbiddenTargetGoesByRelay(t *testing.T) {
@@ -239,7 +239,7 @@ func TestForbiddenTargetGoesByRelay(t *testing.T) {
 	defer target.Close()
 	authority := target.Listener.Addr().String()
 	worker := newFakeWorker(t, authority)
-	client := &http.Client{Transport: newClient(t, worker, roundproxy.Options{})}
+	client := &http.Client{Transport: newClient(t, worker, proxy.Options{})}
 
 	for _, body := range []string{"first", "second"} {
 		req, err := http.NewRequest(http.MethodPost, target.URL, bytes.NewReader([]byte(body)))
@@ -264,7 +264,7 @@ func TestForbiddenTargetWithoutRepeatableBodyFails(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(echoHandler))
 	defer target.Close()
 	worker := newFakeWorker(t, target.Listener.Addr().String())
-	client := &http.Client{Transport: newClient(t, worker, roundproxy.Options{})}
+	client := &http.Client{Transport: newClient(t, worker, proxy.Options{})}
 
 	req, err := http.NewRequest(http.MethodPost, target.URL, io.NopCloser(strings.NewReader("stream")))
 	require.NoError(t, err)
@@ -287,7 +287,7 @@ func TestRelayFollowsRelativeRedirects(t *testing.T) {
 	}))
 	defer target.Close()
 	worker := newFakeWorker(t, target.Listener.Addr().String())
-	client := &http.Client{Transport: newClient(t, worker, roundproxy.Options{})}
+	client := &http.Client{Transport: newClient(t, worker, proxy.Options{})}
 
 	response, err := client.Get(target.URL + "/start")
 	require.NoError(t, err)
@@ -307,33 +307,33 @@ func TestRelayFailures(t *testing.T) {
 	defer target.Close()
 	authority := target.Listener.Addr().String()
 
-	t.Run("roundproxy code", func(t *testing.T) {
+	t.Run("proxy code", func(t *testing.T) {
 		worker := newFakeWorker(t, authority)
-		client := newClient(t, worker, roundproxy.Options{})
+		client := newClient(t, worker, proxy.Options{})
 		// learn the route with the right token, then lose access
 		response, err := (&http.Client{Transport: client}).Get(target.URL)
 		require.NoError(t, err)
 		require.NoError(t, response.Body.Close())
 
-		wrong := newClient(t, worker, roundproxy.Options{Token: "wrong"})
+		wrong := newClient(t, worker, proxy.Options{Token: "wrong"})
 		_, err = (&http.Client{Transport: wrong}).Get(target.URL)
-		var relayErr roundproxy.RelayError
+		var relayErr proxy.RelayError
 		require.ErrorAs(t, err, &relayErr)
 		require.Equal(t, "client_not_allowed", relayErr.Code)
 	})
 
 	t.Run("platform response", func(t *testing.T) {
 		worker := newFakeWorker(t, authority)
-		client := newClient(t, worker, roundproxy.Options{})
+		client := newClient(t, worker, proxy.Options{})
 		response, err := (&http.Client{Transport: client}).Get(target.URL)
 		require.NoError(t, err)
 		require.NoError(t, response.Body.Close())
 
 		worker.platformError.Store(true)
 		_, err = (&http.Client{Transport: client}).Get(target.URL)
-		var relayErr roundproxy.RelayError
+		var relayErr proxy.RelayError
 		require.ErrorAs(t, err, &relayErr)
-		require.Equal(t, roundproxy.CodeRelayUnrecognized, relayErr.Code)
+		require.Equal(t, proxy.CodeRelayUnrecognized, relayErr.Code)
 		require.Equal(t, http.StatusServiceUnavailable, relayErr.StatusCode)
 	})
 }
@@ -341,7 +341,7 @@ func TestRelayFailures(t *testing.T) {
 func TestRejectedRequestsCloseTheirBody(t *testing.T) {
 	t.Parallel()
 
-	client := newClient(t, newFakeWorker(t), roundproxy.Options{})
+	client := newClient(t, newFakeWorker(t), proxy.Options{})
 	for _, url := range []string{"ftp://example.com/file", "https://example.com"} {
 		body := &trackedBody{Reader: strings.NewReader("x")}
 		req, err := http.NewRequest(http.MethodPost, url, body)
@@ -358,12 +358,12 @@ func TestNewRejectsInvalidBaseURL(t *testing.T) {
 	t.Parallel()
 
 	for _, base := range []string{
-		"roundproxy.example.com",
-		"ftp://roundproxy.example.com",
+		"proxy.example.com",
+		"ftp://proxy.example.com",
 		"://",
-		"https://roundproxy.example.com/prefix",
+		"https://proxy.example.com/prefix",
 	} {
-		_, err := roundproxy.New(roundproxy.Options{BaseURL: base})
+		_, err := proxy.New(proxy.Options{BaseURL: base})
 		require.Error(t, err, base)
 	}
 }
@@ -371,7 +371,7 @@ func TestNewRejectsInvalidBaseURL(t *testing.T) {
 func TestDialContextHonorsCancellation(t *testing.T) {
 	t.Parallel()
 
-	client := newClient(t, newFakeWorker(t), roundproxy.Options{})
+	client := newClient(t, newFakeWorker(t), proxy.Options{})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 

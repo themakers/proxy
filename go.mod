@@ -1,4 +1,4 @@
-module github.com/themakers/roundproxy
+module github.com/themakers/proxy
 
 go 1.26
 

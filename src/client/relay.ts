@@ -2,7 +2,7 @@
 import {
   errorHeader,
   redirectHeader,
-  RoundproxyError,
+  ProxyError,
   targetHeader,
   tokenHeader,
   upstreamHeader,
@@ -17,7 +17,7 @@ export interface RelayRequest {
   signal: AbortSignal | null;
 }
 
-// Resolves with the target's response; rejects with RoundproxyError when the
+// Resolves with the target's response; rejects with ProxyError when the
 // relay itself failed.
 export async function relay(endpoint: URL, token: string | undefined, request: RelayRequest): Promise<Response> {
   const headers = new Headers(request.headers);
@@ -44,9 +44,9 @@ export async function relay(endpoint: URL, token: string | undefined, request: R
     return response;
   } else if (code !== null) {
     await response.body?.cancel();
-    throw new RoundproxyError(code, response.status);
+    throw new ProxyError(code, response.status);
   } else {
     await response.body?.cancel();
-    throw new RoundproxyError("relay_unrecognized", response.status);
+    throw new ProxyError("relay_unrecognized", response.status);
   }
 }

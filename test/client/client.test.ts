@@ -3,7 +3,7 @@ import http from "node:http";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Roundproxy, RoundproxyError } from "../../src/client/index.ts";
+import { ProxyClient, ProxyError } from "../../src/client/index.ts";
 import {
   cert,
   startEchoTarget,
@@ -25,13 +25,13 @@ afterEach(async () => {
 async function setup(options: { forbidden?: (target: Target) => boolean; token?: string; https?: boolean } = {}): Promise<{
   worker: FakeWorker;
   target: Target;
-  proxy: Roundproxy;
+  proxy: ProxyClient;
 }> {
   const target = options.https === true ? await startHTTPSTarget() : await startHTTPTarget();
   cleanups.push(() => target.close());
   const worker = await startFakeWorker(options.forbidden?.(target) === true ? [target.authority] : []);
   cleanups.push(() => worker.close());
-  const proxy = await Roundproxy.open({ url: worker.url, token: options.token ?? token });
+  const proxy = await ProxyClient.open({ url: worker.url, token: options.token ?? token });
   cleanups.push(() => proxy.close());
   return { worker, target, proxy };
 }
@@ -48,7 +48,7 @@ async function fetchThrough(proxyURL: string, url: string): Promise<Response> {
   }
 }
 
-describe("Roundproxy", () => {
+describe("ProxyClient", () => {
   it("fetches through the tunnel", async () => {
     const { worker, target, proxy } = await setup();
 
@@ -130,7 +130,7 @@ describe("Roundproxy", () => {
     expect(reply.toString()).toBe("ping");
   });
 
-  it("reports roundproxy's refusals as RoundproxyError", async () => {
+  it("reports the proxy's refusals as ProxyError", async () => {
     const { target, proxy } = await setup({ token: "wrong" });
 
     await expect(proxy.connect("127.0.0.1", 1)).rejects.toMatchObject({ code: "client_not_allowed" });
@@ -144,13 +144,13 @@ describe("Roundproxy", () => {
     await worker.platformError();
 
     const failure = proxy.fetch(target.url);
-    await expect(failure).rejects.toBeInstanceOf(RoundproxyError);
+    await expect(failure).rejects.toBeInstanceOf(ProxyError);
     await expect(failure).rejects.toMatchObject({ code: "relay_unrecognized", status: 503 });
     await expect(proxy.connect("127.0.0.1", 1)).rejects.toMatchObject({ code: "tunnel_unavailable" });
   });
 
   it("needs the Worker's origin", async () => {
-    await expect(Roundproxy.open({ url: "https://roundproxy.example.com/prefix" })).rejects.toThrow();
-    await expect(Roundproxy.open({ url: "ftp://roundproxy.example.com" })).rejects.toThrow();
+    await expect(ProxyClient.open({ url: "https://proxy.example.com/prefix" })).rejects.toThrow();
+    await expect(ProxyClient.open({ url: "ftp://proxy.example.com" })).rejects.toThrow();
   });
 });

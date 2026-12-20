@@ -16,7 +16,7 @@ const env: Env = {
   CLIENT_TOKENS: "sveta:token-sveta,anton:token-anton",
 };
 
-const base = "https://roundproxy.example.workers.dev";
+const base = "https://proxy.example.workers.dev";
 
 function request(path: string, init: { ip?: string; headers?: Record<string, string>; method?: string; body?: string } = {}): Request {
   const headers = new Headers(init.headers);
@@ -132,7 +132,7 @@ describe("/proxy", () => {
     expect(response.headers.get(upstreamHeader)).toBe("1");
     expect(response.headers.get("X-Upstream")).toBe("yes");
     expect(response.headers.has("X-Reply-Hop")).toBe(false);
-    // the target cannot pose as roundproxy
+    // the target cannot pose as the proxy
     expect(response.headers.has(errorHeader)).toBe(false);
   });
 
@@ -294,7 +294,7 @@ describe("/tunnel", () => {
       ["example.com:0", "target_invalid"],
       ["example.com:443/path", "target_invalid"],
       ["user@example.com:443", "target_invalid"],
-      ["roundproxy.example.workers.dev:443", "recursive_target"],
+      ["proxy.example.workers.dev:443", "recursive_target"],
     ];
     for (const [target, code] of cases) {
       const peer = await openTunnel(fakeTarget().upstream, target);

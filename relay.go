@@ -1,4 +1,4 @@
-package roundproxy
+package proxy
 
 import (
 	"io"
@@ -6,7 +6,7 @@ import (
 )
 
 // relay sends req through /proxy. Redirects come back to the caller
-// (X-Roundproxy-Redirect: manual), so http.Client follows them as usual; URL
+// (X-Proxy-Redirect: manual), so http.Client follows them as usual; URL
 // userinfo is http.Client's to turn into Authorization, as with http.Transport.
 func (client *Client) relay(req *http.Request) (*http.Response, error) {
 	out := req.Clone(req.Context())
@@ -40,7 +40,7 @@ func (client *Client) relay(req *http.Request) (*http.Response, error) {
 		if code == "" {
 			code = CodeRelayUnrecognized
 		} else {
-			// roundproxy's own failure
+			// the proxy's own failure
 		}
 		_, _ = io.Copy(io.Discard, response.Body)
 		_ = response.Body.Close()

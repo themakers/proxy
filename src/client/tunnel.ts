@@ -1,10 +1,10 @@
 // /tunnel: a TCP connection through the Worker as a Node.js Duplex stream.
 import { Duplex } from "node:stream";
 
-import { RoundproxyError, targetHeader, tokenHeader } from "./protocol.js";
+import { ProxyError, targetHeader, tokenHeader } from "./protocol.js";
 
 // Opens a tunnel to `authority` (host:port) and resolves once the Worker has
-// connected to the target. Rejects with RoundproxyError: a code of
+// connected to the target. Rejects with ProxyError: a code of
 // PROTOCOL.md, `tunnel_unavailable` (no WebSocket to the Worker) or
 // `protocol_error`.
 export function openTunnel(endpoint: URL, token: string | undefined, authority: string): Promise<Duplex> {
@@ -29,9 +29,9 @@ export function openTunnel(endpoint: URL, token: string | undefined, authority: 
         stream = new TunnelStream(socket);
         resolve(stream);
       } else if (typeof event.data === "string") {
-        reject(new RoundproxyError(event.data));
+        reject(new ProxyError(event.data));
       } else {
-        reject(new RoundproxyError("protocol_error"));
+        reject(new ProxyError("protocol_error"));
         socket.close(1002, "binary message before ok");
       }
     });
@@ -41,7 +41,7 @@ export function openTunnel(endpoint: URL, token: string | undefined, authority: 
         stream.ended(event.code, event.reason);
       } else {
         // a no-op when a failure code has rejected already
-        reject(new RoundproxyError("tunnel_unavailable"));
+        reject(new ProxyError("tunnel_unavailable"));
       }
     });
   });
@@ -60,7 +60,7 @@ class TunnelStream extends Duplex {
     if (data instanceof ArrayBuffer) {
       this.push(Buffer.from(data));
     } else {
-      this.destroy(new RoundproxyError("protocol_error"));
+      this.destroy(new ProxyError("protocol_error"));
     }
   }
 
@@ -68,7 +68,7 @@ class TunnelStream extends Duplex {
     if (code === 1000) {
       this.push(null);
     } else {
-      this.destroy(new Error(`roundproxy tunnel closed: ${code} ${reason}`));
+      this.destroy(new Error(`proxy tunnel closed: ${code} ${reason}`));
     }
   }
 
@@ -81,7 +81,7 @@ class TunnelStream extends Duplex {
       this.socket.send(chunk);
       callback();
     } else {
-      callback(new Error("roundproxy tunnel is closed"));
+      callback(new Error("proxy tunnel is closed"));
     }
   }
 

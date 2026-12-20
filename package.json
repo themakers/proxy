@@ -1,9 +1,9 @@
 {
-  "name": "@themakers/roundproxy",
+  "name": "@themakers/proxy",
   "version": "0.1.0",
   "description": "A universal proxy on Cloudflare Workers: TCP tunnel and HTTP relay, with Go and Node.js/Bun clients",
   "license": "MIT",
-  "repository": "github:themakers/roundproxy",
+  "repository": "github:themakers/proxy",
   "type": "module",
   "exports": {
     ".": {

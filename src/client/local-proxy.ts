@@ -6,7 +6,7 @@ import http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { Readable, type Duplex } from "node:stream";
 
-import { errorHeader, RoundproxyError, upstreamHeader } from "./protocol.js";
+import { errorHeader, ProxyError, upstreamHeader } from "./protocol.js";
 import type { RelayRequest } from "./relay.js";
 
 export interface Carrier {
@@ -30,13 +30,13 @@ export class LocalProxy {
   }
 
   static async start(carrier: Carrier): Promise<LocalProxy> {
-    const user = "roundproxy";
+    const user = "proxy";
     const password = randomBytes(24).toString("base64url");
     const authorization = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
 
     const server = http.createServer((request, response) => {
       if (request.headers["proxy-authorization"] !== authorization) {
-        response.writeHead(407, { "Proxy-Authenticate": 'Basic realm="roundproxy"' }).end();
+        response.writeHead(407, { "Proxy-Authenticate": 'Basic realm="proxy"' }).end();
       } else {
         serveRequest(carrier, request, response).catch((error: unknown) => {
           fail(response, error);
@@ -49,7 +49,7 @@ export class LocalProxy {
       tunnels.add(client);
       client.on("close", () => tunnels.delete(client));
       if (request.headers["proxy-authorization"] !== authorization) {
-        client.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="roundproxy"\r\n\r\n');
+        client.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="proxy"\r\n\r\n');
       } else {
         serveConnect(carrier, request, client, head);
       }
@@ -142,7 +142,7 @@ function serveByTunnel(tunnel: Duplex, target: URL, request: http.IncomingMessag
     // one request per tunnel: without an agent, createConnection is used
     createConnection: () => tunnel as Socket,
   }, (answer) => {
-    response.writeHead(answer.statusCode ?? 502, withoutRoundproxyHeaders(answer.headers));
+    response.writeHead(answer.statusCode ?? 502, withoutProxyHeaders(answer.headers));
     answer.pipe(response);
     answer.on("end", () => tunnel.destroy());
   });
@@ -184,7 +184,7 @@ async function serveByRelay(
     if (name === "content-encoding" || name === "content-length") {
       // stale after decoding
     } else if (name === errorHeader.toLowerCase() || name === upstreamHeader.toLowerCase()) {
-      // a roundproxy header in a response means this proxy's own failure
+      // a protocol header in a response means this proxy's own failure
     } else {
       answerHeaders[name] = value;
     }
@@ -197,9 +197,9 @@ async function serveByRelay(
   }
 }
 
-// A target cannot pose as roundproxy: X-Roundproxy-Error in this proxy's
+// A target cannot pose as the proxy: X-Proxy-Error in this proxy's
 // response is this proxy's failure only.
-function withoutRoundproxyHeaders(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
+function withoutProxyHeaders(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
   const clean: http.OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(headers)) {
     if (name === errorHeader.toLowerCase() || name === upstreamHeader.toLowerCase()) {
@@ -233,7 +233,7 @@ export function normalizeAuthority(authority: string): string {
 }
 
 function failureOf(error: unknown): [number, string] {
-  if (error instanceof RoundproxyError) {
+  if (error instanceof ProxyError) {
     return [error.code === "client_not_allowed" || error.code === "target_forbidden" ? 403 : 502, error.code];
   } else {
     return [502, "tunnel_unavailable"];

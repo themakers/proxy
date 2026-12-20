@@ -1,4 +1,4 @@
-// roundproxy Worker: an HTTP relay (/proxy) and a TCP tunnel over WebSocket
+// proxy Worker: an HTTP relay (/proxy) and a TCP tunnel over WebSocket
 // (/tunnel). The protocol is described in PROTOCOL.md. The entry module is
 // index.ts: a Worker's entry may export handlers only.
 
@@ -13,11 +13,11 @@ export interface Upstream {
   connect(address: SocketAddress, options: SocketOptions): Socket;
 }
 
-export const targetHeader = "X-Roundproxy-Target";
-export const tokenHeader = "X-Roundproxy-Token";
-export const redirectHeader = "X-Roundproxy-Redirect";
-export const errorHeader = "X-Roundproxy-Error";
-export const upstreamHeader = "X-Roundproxy-Upstream";
+export const targetHeader = "X-Proxy-Target";
+export const tokenHeader = "X-Proxy-Token";
+export const redirectHeader = "X-Proxy-Redirect";
+export const errorHeader = "X-Proxy-Error";
+export const upstreamHeader = "X-Proxy-Upstream";
 
 export type ErrorCode =
   | "client_not_allowed"
@@ -51,7 +51,7 @@ const errorStatus: Record<ErrorCode, number> = {
 };
 
 // Headers that describe one connection, not the message (RFC 9110 §7.6.1),
-// plus those that would leak the client or roundproxy itself to the target.
+// plus those that would leak the client or the proxy itself to the target.
 const hopByHopHeaders = [
   "connection",
   "keep-alive",
@@ -293,7 +293,7 @@ function cleanHeaders(source: Headers, extra: string[]): Headers {
   const clean = new Headers();
   for (const [name, value] of source) {
     if (removed.has(name)) {
-      // hop-by-hop, the edge's or roundproxy's own
+      // hop-by-hop, the edge's or the proxy's own
     } else {
       clean.append(name, value);
     }

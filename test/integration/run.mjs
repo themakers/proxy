@@ -37,8 +37,8 @@ const env = {
   ...process.env,
   // this module alone, also when checked out inside another Go workspace
   GOWORK: "off",
-  ROUNDPROXY_TEST_URL: `http://127.0.0.1:${port}`,
-  ROUNDPROXY_TEST_TOKEN: "integration-token",
+  PROXY_TEST_URL: `http://127.0.0.1:${port}`,
+  PROXY_TEST_TOKEN: "integration-token",
 };
 
 function run(command, args) {

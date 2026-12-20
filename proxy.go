@@ -1,7 +1,7 @@
-// Package roundproxy is the Go client of a roundproxy deployment: a Cloudflare
+// Package proxy is the Go client of a proxy deployment: a Cloudflare
 // Worker that carries TCP connections (/tunnel) and HTTP requests (/proxy).
 // The protocol is described in PROTOCOL.md.
-package roundproxy
+package proxy
 
 import (
 	"crypto/tls"
@@ -15,11 +15,11 @@ import (
 )
 
 const (
-	TargetHeader   = "X-Roundproxy-Target"
-	TokenHeader    = "X-Roundproxy-Token"
-	RedirectHeader = "X-Roundproxy-Redirect"
-	ErrorHeader    = "X-Roundproxy-Error"
-	UpstreamHeader = "X-Roundproxy-Upstream"
+	TargetHeader   = "X-Proxy-Target"
+	TokenHeader    = "X-Proxy-Token"
+	RedirectHeader = "X-Proxy-Redirect"
+	ErrorHeader    = "X-Proxy-Error"
+	UpstreamHeader = "X-Proxy-Upstream"
 )
 
 // Failure codes the client tells apart; the full list is in PROTOCOL.md.
@@ -30,7 +30,7 @@ const (
 	CodeProtocolError     = "protocol_error"
 )
 
-// RelayError is a failure of roundproxy itself, as opposed to a response of the
+// RelayError is a failure of the proxy itself, as opposed to a response of the
 // target. StatusCode is 0 for failures reported inside a tunnel.
 type RelayError struct {
 	StatusCode int
@@ -39,14 +39,14 @@ type RelayError struct {
 
 func (err RelayError) Error() string {
 	if err.StatusCode == 0 {
-		return fmt.Sprintf("roundproxy failed: %s", err.Code)
+		return fmt.Sprintf("proxy failed: %s", err.Code)
 	} else {
-		return fmt.Sprintf("roundproxy failed: status %d, code %s", err.StatusCode, err.Code)
+		return fmt.Sprintf("proxy failed: status %d, code %s", err.StatusCode, err.Code)
 	}
 }
 
 type Options struct {
-	// The deployment's base URL, e.g. https://roundproxy.example.workers.dev
+	// The deployment's base URL, e.g. https://proxy.example.workers.dev
 	BaseURL string
 	// Not needed when the deployment admits this machine by IP.
 	Token string
@@ -74,13 +74,13 @@ type Client struct {
 func New(opts Options) (*Client, error) {
 	base, err := url.Parse(opts.BaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("roundproxy base URL: %w", err)
+		return nil, fmt.Errorf("proxy base URL: %w", err)
 	} else if base.Scheme != "http" && base.Scheme != "https" {
-		return nil, errors.New("roundproxy base URL must use http or https")
+		return nil, errors.New("proxy base URL must use http or https")
 	} else if base.Host == "" {
-		return nil, errors.New("roundproxy base URL must be absolute")
+		return nil, errors.New("proxy base URL must be absolute")
 	} else if base.Path != "" && base.Path != "/" {
-		return nil, errors.New("roundproxy base URL must be the Worker's origin, without a path")
+		return nil, errors.New("proxy base URL must be the Worker's origin, without a path")
 	}
 
 	client := &Client{
@@ -117,13 +117,13 @@ func (client *Client) CloseIdleConnections() {
 func (client *Client) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL == nil {
 		closeBody(req)
-		return nil, errors.New("roundproxy request URL is required")
+		return nil, errors.New("proxy request URL is required")
 	} else if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 		closeBody(req)
-		return nil, errors.New("roundproxy target must use http or https")
+		return nil, errors.New("proxy target must use http or https")
 	} else if req.Host != "" && req.Host != req.URL.Host {
 		closeBody(req)
-		return nil, errors.New("roundproxy does not support overriding the target Host")
+		return nil, errors.New("proxy does not support overriding the target Host")
 	}
 
 	authority := authorityOf(req.URL)
@@ -148,9 +148,9 @@ func rewound(req *http.Request) (*http.Request, error) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return req, nil
 	} else if req.GetBody == nil {
-		return nil, fmt.Errorf("roundproxy: %s is reachable by the relay only and the request body cannot be repeated (no GetBody)", req.URL.Host)
+		return nil, fmt.Errorf("proxy: %s is reachable by the relay only and the request body cannot be repeated (no GetBody)", req.URL.Host)
 	} else if body, err := req.GetBody(); err != nil {
-		return nil, fmt.Errorf("roundproxy: repeat request body: %w", err)
+		return nil, fmt.Errorf("proxy: repeat request body: %w", err)
 	} else {
 		retry := req.Clone(req.Context())
 		retry.Body = body

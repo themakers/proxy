@@ -5,7 +5,7 @@
 //               Cloudflare's addresses); prints its port on the first line.
 //   GET  /calls           — {tunnels: [...targets], relays: [...targets]}
 //   POST /platform-error  — from now on answer as the platform does on its own
-//                           errors: no roundproxy headers, no WebSocket
+//                           errors: no protocol headers, no WebSocket
 import http from "node:http";
 import net from "node:net";
 import { WebSocketServer } from "ws";
@@ -23,21 +23,21 @@ const server = http.createServer((request, response) => {
     response.writeHead(204).end();
   } else if (request.url === "/proxy") {
     relay(request, response).catch((error) => {
-      response.writeHead(502, { "X-Roundproxy-Error": "upstream_unavailable" }).end(String(error));
+      response.writeHead(502, { "X-Proxy-Error": "upstream_unavailable" }).end(String(error));
     });
   } else {
-    response.writeHead(404, { "X-Roundproxy-Error": "not_found" }).end();
+    response.writeHead(404, { "X-Proxy-Error": "not_found" }).end();
   }
 });
 
 async function relay(request, response) {
-  const target = request.headers["x-roundproxy-target"];
+  const target = request.headers["x-proxy-target"];
   calls.relays.push(target);
   if (platformError) {
     response.writeHead(503).end("error code: 1102");
     return;
-  } else if (request.headers["x-roundproxy-token"] !== token) {
-    response.writeHead(403, { "X-Roundproxy-Error": "client_not_allowed" }).end();
+  } else if (request.headers["x-proxy-token"] !== token) {
+    response.writeHead(403, { "X-Proxy-Error": "client_not_allowed" }).end();
     return;
   } else {
     // admitted
@@ -45,7 +45,7 @@ async function relay(request, response) {
 
   const headers = new Headers();
   for (const [name, value] of Object.entries(request.headers)) {
-    if (!name.startsWith("x-roundproxy-") && name !== "host" && name !== "connection" && name !== "content-length") {
+    if (!name.startsWith("x-proxy-") && name !== "host" && name !== "connection" && name !== "content-length") {
       headers.set(name, String(value));
     }
   }
@@ -55,10 +55,10 @@ async function relay(request, response) {
     method,
     headers,
     body,
-    redirect: request.headers["x-roundproxy-redirect"] ?? "manual",
+    redirect: request.headers["x-proxy-redirect"] ?? "manual",
   });
 
-  const answerHeaders = { "X-Roundproxy-Upstream": "1" };
+  const answerHeaders = { "X-Proxy-Upstream": "1" };
   answer.headers.forEach((value, name) => {
     if (name !== "content-encoding" && name !== "content-length" && name !== "transfer-encoding") {
       answerHeaders[name] = value;
@@ -78,14 +78,14 @@ server.on("upgrade", (request, socket, head) => {
 });
 
 function tunnel(ws, request) {
-  const target = request.headers["x-roundproxy-target"];
+  const target = request.headers["x-proxy-target"];
   calls.tunnels.push(target);
   const refuse = (code) => {
     ws.send(code);
     ws.close(1008, code);
   };
 
-  if (request.headers["x-roundproxy-token"] !== token) {
+  if (request.headers["x-proxy-token"] !== token) {
     refuse("client_not_allowed");
   } else if (forbidden.has(target)) {
     refuse("target_forbidden");

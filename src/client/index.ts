@@ -1,15 +1,15 @@
-// roundproxy client for Node.js and Bun.
+// proxy client for Node.js and Bun.
 import type { Duplex } from "node:stream";
 
 import { LocalProxy, normalizeAuthority } from "./local-proxy.js";
-import { errorHeader, RoundproxyError, targetForbidden } from "./protocol.js";
+import { errorHeader, ProxyError, targetForbidden } from "./protocol.js";
 import { relay } from "./relay.js";
 import { openTunnel } from "./tunnel.js";
 
-export { RoundproxyError } from "./protocol.js";
+export { ProxyError } from "./protocol.js";
 
-export interface RoundproxyOptions {
-  // The deployment's base URL, e.g. https://roundproxy.example.workers.dev
+export interface ProxyClientOptions {
+  // The deployment's base URL, e.g. https://proxy.example.workers.dev
   url: string | URL;
   // Not needed when the deployment admits this machine by IP.
   token?: string;
@@ -27,7 +27,7 @@ interface ProxiedFetch {
   close(): Promise<void>;
 }
 
-export class Roundproxy {
+export class ProxyClient {
   // A local HTTP proxy URL (with credentials) for other libraries and for
   // HTTPS_PROXY of child processes. Targets behind Cloudflare are reachable
   // through it over plain HTTP only.
@@ -47,12 +47,12 @@ export class Roundproxy {
     this.url = local.url;
   }
 
-  static async open(options: RoundproxyOptions): Promise<Roundproxy> {
+  static async open(options: ProxyClientOptions): Promise<ProxyClient> {
     const base = new URL(options.url);
     if (base.protocol !== "https:" && base.protocol !== "http:") {
-      throw new Error("roundproxy url must use https or http");
+      throw new Error("proxy url must use https or http");
     } else if (base.pathname !== "/") {
-      throw new Error("roundproxy url must be the Worker's origin, without a path");
+      throw new Error("proxy url must be the Worker's origin, without a path");
     } else {
       const endpoints: Endpoints = {
         tunnel: new URL("/tunnel", base),
@@ -65,7 +65,7 @@ export class Roundproxy {
         relayOnly: (authority) => relayRoutes.has(authority),
         relay: (request) => relay(endpoints.relay, endpoints.token, request),
       });
-      return new Roundproxy(endpoints, relayRoutes, local, await proxiedFetch(local.url));
+      return new ProxyClient(endpoints, relayRoutes, local, await proxiedFetch(local.url));
     }
   }
 
@@ -77,7 +77,7 @@ export class Roundproxy {
 
   // fetch() through the tunnel; targets the tunnel refuses go through the
   // relay. A request with a stream body cannot be repeated through the relay
-  // and fails with RoundproxyError target_forbidden instead.
+  // and fails with ProxyError target_forbidden instead.
   async fetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
     const url = new URL(input);
     const authority = `${url.hostname}:${url.port || (url.protocol === "https:" ? "443" : "80")}`;
@@ -92,19 +92,19 @@ export class Roundproxy {
         if (!this.relayRoutes.has(authority)) {
           throw error;
         } else if (init.body instanceof ReadableStream) {
-          throw new RoundproxyError(targetForbidden);
+          throw new ProxyError(targetForbidden);
         } else {
           return this.byRelay(url, init);
         }
       }
 
-      // Plain HTTP is answered by the local proxy, which drops roundproxy
+      // Plain HTTP is answered by the local proxy, which drops the proxy's
       // headers from targets' responses: the header is its own failure.
       // HTTPS failures come as errors of the CONNECT above.
       const code = response.headers.get(errorHeader);
       if (url.protocol === "http:" && code !== null) {
         await response.body?.cancel();
-        throw new RoundproxyError(code, response.status);
+        throw new ProxyError(code, response.status);
       } else {
         return response;
       }
@@ -132,7 +132,7 @@ async function dial(endpoints: Endpoints, relayRoutes: Set<string>, authority: s
   try {
     return await openTunnel(endpoints.tunnel, endpoints.token, authority);
   } catch (error) {
-    if (error instanceof RoundproxyError && error.code === targetForbidden) {
+    if (error instanceof ProxyError && error.code === targetForbidden) {
       relayRoutes.add(authority);
     } else {
       // not a question of route
