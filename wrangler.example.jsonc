@@ -1,0 +1,25 @@
+// Copy to wrangler.jsonc (git-ignored) and adjust; see README.md.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "roundproxy",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-16",
+  // "account_id": "<your account id>",
+  "workers_dev": true,
+  // Workers Paid: a tunnel spends CPU time on every message. On Workers Free
+  // remove "limits": the tunnel is then cut after 10 ms of CPU time.
+  "limits": {
+    "cpu_ms": 300000
+  },
+  // Who is admitted (PROTOCOL.md, Access); with neither set, nobody is.
+  "secrets": {
+    "required": ["ALLOWED_CLIENT_IPS", "CLIENT_TOKENS"]
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      // the Worker logs its own events; request logs would carry target URLs
+      "invocation_logs": false
+    }
+  }
+}
